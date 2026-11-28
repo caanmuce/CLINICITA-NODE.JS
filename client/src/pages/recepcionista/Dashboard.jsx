@@ -1,4 +1,4 @@
-﻿// src/pages/recepcionista/Dashboard.jsx - Estilo Clinicita Teal
+// src/pages/recepcionista/Dashboard.jsx - Estilo Clinicita Teal
 import React, { useEffect, useState } from "react";
 import { useAuth } from "../../context/AuthContext";
 import {
@@ -53,7 +53,7 @@ export const RecepcionistaDashboard = () => {
         setLoadingCitas(true);
         const data = await citasApi.listarAdmin({ fecha: today });
         // Backend devuelve { citas: [...], total: N, page, limit }
-        // 'total' es el conteo TOTAL global (sin paginar), no solo la pÃ¡gina actual
+        // 'total' es el conteo TOTAL global (sin paginar), no solo la página actual
         setCitasHoy(data?.total || data?.length || 0);
         setErrorCitas(false);
       } catch (err) {
@@ -71,7 +71,7 @@ export const RecepcionistaDashboard = () => {
       try {
         setLoadingPendientes(true);
         const data = await citasApi.listarAdmin({ estado: "Pendiente" });
-        // 'total' = total global de citas pendientes (no solo la pÃ¡gina)
+        // 'total' = total global de citas pendientes (no solo la página)
         setPendientesConfirmar(data?.total || data?.length || 0);
         setErrorPendientes(false);
       } catch (err) {

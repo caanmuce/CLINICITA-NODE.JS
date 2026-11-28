@@ -26,10 +26,19 @@ export const usuariosApi = {
   },
 
   // GET /api/usuarios/me - Obtener perfil del usuario autenticado
-  // Backend devuelve: { usuario: { usuario_id, nombre_completo, correo, rol, paciente_id, medico_id, documento_id, telefono_whatsapp, direccion, fecha_nacimiento, genero, correo_electronico } }
+  // Normaliza usuario_id/id y nombre_completo/nombre al exponer el perfil.
   obtenerPerfil: async () => {
     const response = await apiClient.get("/usuarios/me");
-    return response.data.usuario || response.data;
+    const usuario = response.data.usuario || response.data;
+    const id = usuario.id ?? usuario.usuario_id;
+    const nombre = usuario.nombre ?? usuario.nombre_completo ?? "";
+    return {
+      ...usuario,
+      id,
+      usuario_id: usuario.usuario_id ?? id,
+      nombre,
+      nombre_completo: usuario.nombre_completo ?? nombre,
+    };
   },
 
   // PUT /api/usuarios/me - Actualizar perfil del usuario autenticado

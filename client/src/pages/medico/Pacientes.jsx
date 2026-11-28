@@ -2,10 +2,13 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { Users, Search, AlertCircle, Loader2 } from "lucide-react";
 import { pacientesApi } from "../../api/pacientes";
+import { parseLocalDate } from "../../utils/dateUtils";
 
 const formatDate = (dateStr) => {
   if (!dateStr) return "\u2014";
-  const date = new Date(dateStr);
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(dateStr)
+    ? parseLocalDate(dateStr)
+    : new Date(dateStr);
   return date.toLocaleDateString("es-CO", {
     day: "numeric",
     month: "short",

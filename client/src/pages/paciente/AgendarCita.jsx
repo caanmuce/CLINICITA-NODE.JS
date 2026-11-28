@@ -26,11 +26,12 @@ import { medicosApi } from "../../api/medicos";
 import { horariosApi } from "../../api/horarios";
 
 import { sedesApi } from "../../api/sedes";
+import { formatDateInput, getColombiaDate, parseLocalDate } from "../../utils/dateUtils";
 
 const formatDate = (dateStr) => {
   if (!dateStr) return "—";
 
-  const date = new Date(dateStr);
+  const date = parseLocalDate(dateStr);
 
   return date.toLocaleDateString("es-CO", {
     weekday: "long",
@@ -65,17 +66,16 @@ const formatTime = (timeStr) => {
   });
 };
 
-const formatDateInput = (dateStr) => {
+const formatCivilDate = (dateStr) => {
   if (!dateStr) return "";
 
-  let date;
   if (dateStr instanceof Date) {
-    date = dateStr;
-  } else {
-    date = new Date(dateStr + "T00:00:00");
+    return formatDateInput(dateStr);
   }
 
-  return date.toISOString().split("T")[0];
+  return /^\d{4}-\d{2}-\d{2}$/.test(dateStr)
+    ? dateStr
+    : formatDateInput(parseLocalDate(dateStr));
 };
 
 export const PacienteAgendarCita = () => {
@@ -300,14 +300,15 @@ export const PacienteAgendarCita = () => {
 
   // eslint-disable-next-line react-hooks/purity -- useMemo with Date is acceptable for static date boundaries
 
-  const minDate = useMemo(() => formatDateInput(new Date()), []);
+  const minDate = useMemo(() => formatCivilDate(getColombiaDate()), []);
 
   // eslint-disable-next-line react-hooks/purity -- useMemo with Date is acceptable for static date boundaries
 
-  const maxDate = useMemo(
-    () => formatDateInput(new Date(Date.now() + 90 * 24 * 60 * 60 * 1000)),
-    [],
-  );
+  const maxDate = useMemo(() => {
+    const maxDate = parseLocalDate(getColombiaDate());
+    maxDate.setDate(maxDate.getDate() + 90);
+    return formatCivilDate(maxDate);
+  }, []);
 
   const handleSubmit = async () => {
     if (
@@ -348,6 +349,7 @@ export const PacienteAgendarCita = () => {
       console.error("Error creando cita:", err);
 
       const msg =
+        err.response?.data?.mensaje ||
         err.response?.data?.message ||
         "No se pudo agendar la cita. Intenta nuevamente.";
 

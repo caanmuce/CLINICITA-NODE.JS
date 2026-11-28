@@ -2125,8 +2125,8 @@ export const LandingPage = () => {
               className="text-sm"
               style={{ color: "rgba(255, 255, 255, 0.5)" }}
             >
-              Â© {new Date().getFullYear()} Clinicita. Todos los derechos
-              reservados. Desarrollado con â¤ï¸ en Colombia para el sector
+              © {new Date().getFullYear()} Clinicita. Todos los derechos
+              reservados. Desarrollado con ❤️ en Colombia para el sector
               salud.
             </p>
 

@@ -2,6 +2,7 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { Calendar, Search, AlertCircle, Loader2, Trash2, Edit3, Clock } from "lucide-react";
 import { listaEsperaApi } from "../../api/listaEspera";
+import { parseLocalDate } from "../../utils/dateUtils";
 
 const ESTADO_LABELS = {
   Activo: "Activo",
@@ -21,7 +22,9 @@ const ESTADO_COLORS = {
 
 const formatDate = (dateStr) => {
   if (!dateStr) return "—";
-  const date = new Date(dateStr);
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(dateStr)
+    ? parseLocalDate(dateStr)
+    : new Date(dateStr);
   return date.toLocaleDateString("es-CO", {
     day: "numeric",
     month: "short",

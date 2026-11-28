@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from "react";
 import { BarChart3, Calendar, FileText, AlertCircle, Loader2, Search, BarChart } from "lucide-react";
 import { Link } from "react-router-dom";
 import { reportesApi } from "../../api/reportes";
+import { parseLocalDate } from "../../utils/dateUtils";
 import { BarChart as RechartsBarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer } from "recharts";
 
 export const AdminReportes = () => {
@@ -47,7 +48,9 @@ export const AdminReportes = () => {
 
   const formatDateShort = (dateStr) => {
     if (!dateStr) return "—";
-    const date = new Date(dateStr);
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(dateStr)
+      ? parseLocalDate(dateStr)
+      : new Date(dateStr);
     return date.toLocaleDateString("es-CO", {
       day: "numeric",
       month: "short",

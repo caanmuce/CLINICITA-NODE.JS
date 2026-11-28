@@ -5,21 +5,27 @@ import { Calendar, ChevronLeft, ChevronRight, Settings } from "lucide-react";
 import { Link } from "react-router-dom";
 import { horariosApi } from "../../api/horarios";
 import { useAuth } from "../../context/AuthContext";
-import { getColombiaDate } from "../../utils/dateUtils";
+import {
+  addDaysToDate,
+  formatDateInput,
+  getColombiaDate,
+  parseLocalDate,
+} from "../../utils/dateUtils";
 
 const DIAS_SEMANA = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
 
 export const MedicoAgenda = () => {
   const { user } = useAuth();
   const [semanaInicio, setSemanaInicio] = useState(() => {
-    const hoy = new Date(getColombiaDate());
-    const dia = hoy.getDay();
+    const hoy = parseLocalDate(getColombiaDate());
     const inicio = new Date(hoy);
-    inicio.setDate(hoy.getDate() - dia);
-    return inicio.toISOString().split("T")[0];
+    inicio.setDate(hoy.getDate() - hoy.getDay());
+    return formatDateInput(inicio);
   });
 
-  const medicoId = user?.medico_id || (user?.rol === "medico" ? user.id : null);
+  const medicoId =
+    user?.medico_id ||
+    (user?.rol === "medico" ? (user.id ?? user.usuario_id) : null);
 
   const [horarios, setHorarios] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -46,15 +52,11 @@ export const MedicoAgenda = () => {
   }, [cargarHorarios]);
 
   const semanaPasada = () => {
-    const fecha = new Date(semanaInicio);
-    fecha.setDate(fecha.getDate() - 7);
-    setSemanaInicio(fecha.toISOString().split("T")[0]);
+    setSemanaInicio(addDaysToDate(semanaInicio, -7));
   };
 
   const semanaSiguiente = () => {
-    const fecha = new Date(semanaInicio);
-    fecha.setDate(fecha.getDate() + 7);
-    setSemanaInicio(fecha.toISOString().split("T")[0]);
+    setSemanaInicio(addDaysToDate(semanaInicio, 7));
   };
 
   const horariosPorDia = (diaSemana) => {
@@ -113,18 +115,21 @@ export const MedicoAgenda = () => {
         <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
           <h2 className="text-lg font-semibold text-gray-900">
             Semana del{" "}
-            {new Date(semanaInicio).toLocaleDateString("es-CO", {
+            {parseLocalDate(semanaInicio).toLocaleDateString("es-CO", {
               day: "numeric",
               month: "long",
+              timeZone: "America/Bogota",
             })}
             al{" "}
-            {new Date(
-              new Date(semanaInicio).getTime() + 6 * 86400000,
-            ).toLocaleDateString("es-CO", {
-              day: "numeric",
-              month: "long",
-              year: "numeric",
-            })}
+            {parseLocalDate(addDaysToDate(semanaInicio, 6)).toLocaleDateString(
+              "es-CO",
+              {
+                day: "numeric",
+                month: "long",
+                year: "numeric",
+                timeZone: "America/Bogota",
+              },
+            )}
           </h2>
           {/* Médico solo puede consultar. Crear/editar/eliminar horarios es solo administrador */}
         </div>

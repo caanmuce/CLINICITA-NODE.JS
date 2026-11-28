@@ -1,6 +1,7 @@
 // src/context/AuthContext.jsx
 
 import React, { createContext, useState, useEffect, useContext } from "react";
+import { useNavigate } from "react-router-dom";
 import apiClient from "../api/apiClient";
 
 const AuthContext = createContext();
@@ -12,25 +13,21 @@ const USER_KEY = "clinicita_usuario";
 // Mapea la respuesta de /api/usuarios/me al formato que espera el frontend
 // Backend retorna: { usuario: { usuario_id, nombre_completo, correo, rol, paciente_id, medico_id, ... } }
 // Frontend espera: { id, nombre, correo, rol, paciente_id, medico_id, ... }
-const mapUserFromBackend = (backendUser) => {
+export const normalizeUser = (backendUser) => {
   if (!backendUser) return null;
+  const id = backendUser.id ?? backendUser.usuario_id;
+  const nombre = backendUser.nombre ?? backendUser.nombre_completo ?? "";
   return {
-    id: backendUser.usuario_id,
-    nombre: backendUser.nombre_completo,
-    correo: backendUser.correo,
-    rol: backendUser.rol,
-    paciente_id: backendUser.paciente_id,
-    medico_id: backendUser.medico_id,
-    documento_id: backendUser.documento_id,
-    telefono_whatsapp: backendUser.telefono_whatsapp,
-    direccion: backendUser.direccion,
-    fecha_nacimiento: backendUser.fecha_nacimiento,
-    genero: backendUser.genero,
-    correo_electronico: backendUser.correo_electronico,
+    ...backendUser,
+    id,
+    usuario_id: backendUser.usuario_id ?? id,
+    nombre,
+    nombre_completo: backendUser.nombre_completo ?? nombre,
   };
 };
 
 export const AuthProvider = ({ children }) => {
+  const navigate = useNavigate();
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -46,7 +43,7 @@ export const AuthProvider = ({ children }) => {
     try {
       const response = await apiClient.get("/usuarios/me");
       const backendUser = response.data.usuario;
-      const userData = mapUserFromBackend(backendUser);
+      const userData = normalizeUser(backendUser);
       setUser(userData);
       localStorage.setItem(USER_KEY, JSON.stringify(userData));
       return userData;
@@ -62,19 +59,30 @@ export const AuthProvider = ({ children }) => {
 
   // Check authentication status on mount
   useEffect(() => {
+    const handleSessionExpired = () => {
+      clearAuthData();
+      setUser(null);
+      setIsAuthenticated(false);
+      navigate("/login", { replace: true });
+    };
+
+    window.addEventListener("clinicita:unauthorized", handleSessionExpired);
+    return () =>
+      window.removeEventListener("clinicita:unauthorized", handleSessionExpired);
+  }, [navigate]);
+
+  useEffect(() => {
     const token = localStorage.getItem(TOKEN_KEY);
     if (token) {
       const checkAuth = async () => {
         try {
           const response = await apiClient.get("/usuarios/me");
           const backendUser = response.data.usuario;
-          const userData = mapUserFromBackend(backendUser);
+          const userData = normalizeUser(backendUser);
           setUser(userData);
           setIsAuthenticated(true);
           // Sincronizar USER_KEY si no existe
-          if (!localStorage.getItem(USER_KEY)) {
-            localStorage.setItem(USER_KEY, JSON.stringify(userData));
-          }
+          localStorage.setItem(USER_KEY, JSON.stringify(userData));
         } catch (error) {
           console.error("Authentication failed:", error);
           clearAuthData();
@@ -91,9 +99,10 @@ export const AuthProvider = ({ children }) => {
   }, []);
 
   const login = (token, userData) => {
+    const normalizedUser = normalizeUser(userData);
     localStorage.setItem(TOKEN_KEY, token);
-    localStorage.setItem(USER_KEY, JSON.stringify(userData));
-    setUser(userData);
+    localStorage.setItem(USER_KEY, JSON.stringify(normalizedUser));
+    setUser(normalizedUser);
     setIsAuthenticated(true);
   };
 
@@ -101,7 +110,7 @@ export const AuthProvider = ({ children }) => {
     clearAuthData();
     setUser(null);
     setIsAuthenticated(false);
-    window.location.href = "/login";
+    navigate("/login", { replace: true });
   };
 
   return (

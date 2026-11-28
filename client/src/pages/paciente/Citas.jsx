@@ -17,10 +17,13 @@ import {
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { citasApi } from "../../api/citas";
+import { parseLocalDate } from "../../utils/dateUtils";
 
 const formatDate = (dateStr) => {
   if (!dateStr) return "—";
-  const date = new Date(dateStr);
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(dateStr)
+    ? parseLocalDate(dateStr)
+    : new Date(dateStr);
   return date.toLocaleDateString("es-CO", {
     weekday: "short",
     day: "numeric",
@@ -45,7 +48,9 @@ const formatTime = (timeStr) => {
 
 const formatDateShort = (dateStr) => {
   if (!dateStr) return "—";
-  const date = new Date(dateStr);
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(dateStr)
+    ? parseLocalDate(dateStr)
+    : new Date(dateStr);
   return date.toLocaleDateString("es-CO", {
     day: "numeric",
     month: "short",
@@ -236,7 +241,7 @@ export const PacienteCitas = () => {
   const getCitaDateTime = (cita) => {
     if (cita.fecha_hora) return new Date(cita.fecha_hora).getTime();
     if (cita.fecha && cita.hora)
-      return new Date(`${cita.fecha}T${cita.hora}:00`).getTime();
+      return new Date(`${cita.fecha}T${cita.hora}:00-05:00`).getTime();
     return 0;
   };
 

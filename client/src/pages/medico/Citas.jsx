@@ -1,4 +1,4 @@
-﻿// src/pages/medico/Citas.jsx - GestiÃ³n de citas del mÃ©dico: listar, cambiar estado
+// src/pages/medico/Citas.jsx - Gestión de citas del médico: listar, cambiar estado
 
 import React, { useState, useEffect, useCallback } from "react";
 import {
@@ -22,11 +22,14 @@ import {
 } from "lucide-react";
 import { citasApi } from "../../api/citas";
 import { pacientesApi } from "../../api/pacientes";
+import { addDaysToDate, getColombiaDate } from "../../utils/dateUtils";
 
 // Funciones de utilidad
 const formatDateTime = (dateStr) => {
-  if (!dateStr) return "â€”";
-  const date = new Date(dateStr);
+  if (!dateStr) return "—";
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(dateStr)
+    ? new Date(`${dateStr}T12:00:00-05:00`)
+    : new Date(dateStr);
   return date.toLocaleDateString("es-CO", {
     weekday: "short",
     day: "numeric",
@@ -39,8 +42,10 @@ const formatDateTime = (dateStr) => {
 };
 
 const formatTime = (dateStr) => {
-  if (!dateStr) return "â€”";
-  const date = new Date(dateStr);
+  if (!dateStr) return "—";
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(dateStr)
+    ? new Date(`${dateStr}T12:00:00-05:00`)
+    : new Date(dateStr);
   return date.toLocaleTimeString("es-CO", {
     hour: "2-digit",
     minute: "2-digit",
@@ -78,7 +83,7 @@ const getEstadoLabel = (estado) => {
     case "Cancelada":
       return "Cancelada";
     case "No-Asistio":
-      return "No asistiÃ³";
+      return "No asistió";
     default:
       return estado;
   }
@@ -104,7 +109,7 @@ const getEstadoIcon = (estado) => {
 // Riesgo ML colors
 const getRiesgoColor = (nivel) => {
   switch (nivel) {
-    case "CrÃ­tico":
+    case "Crítico":
       return "bg-red-100 text-red-800 border border-red-200";
     case "Alto":
       return "bg-orange-100 text-orange-800 border border-orange-200";
@@ -119,7 +124,7 @@ const getRiesgoColor = (nivel) => {
 
 const getRiesgoIcon = (nivel) => {
   switch (nivel) {
-    case "CrÃ­tico":
+    case "Crítico":
       return <ShieldAlert className="h-3 w-3" />;
     case "Alto":
       return <AlertCircle className="h-3 w-3" />;
@@ -130,15 +135,6 @@ const getRiesgoIcon = (nivel) => {
     default:
       return <ShieldAlert className="h-3 w-3" />;
   }
-};
-
-const getColombiaDate = () => {
-  const now = new Date();
-  const offset = -5 * 60;
-  const colombiaTime = new Date(
-    now.getTime() + (offset + now.getTimezoneOffset()) * 60000,
-  );
-  return colombiaTime.toISOString().split("T")[0];
 };
 
 // Normalizar estado del backend para filtros internos
@@ -161,7 +157,7 @@ const MedicoCitas = () => {
   const [riesgos, setRiesgos] = useState({}); // mapa paciente_id -> riesgo
 
   // Cargar riesgos individualmente (el endpoint batch solo autoriza admin/recepcionista;
-  // el mÃ©dico puede consultar el riesgo de cada paciente vÃ­a GET /api/pacientes/:id/riesgo)
+  // el médico puede consultar el riesgo de cada paciente vía GET /api/pacientes/:id/riesgo)
   const cargarRiesgosBatch = useCallback(async (citaPacienteIds) => {
     if (!citaPacienteIds.length) return;
     try {
@@ -191,7 +187,7 @@ const MedicoCitas = () => {
       const data = response.citas || response.data || response;
       setCitas(data);
 
-      // Extraer IDs de pacientes Ãºnicos y cargar sus riesgos
+      // Extraer IDs de pacientes únicos y cargar sus riesgos
       const pacienteIds = [
         ...new Set((data || []).map((c) => c.paciente_id).filter(Boolean)),
       ];
@@ -212,9 +208,11 @@ const MedicoCitas = () => {
   }, [cargarCitas]);
 
   const handleFechaChange = (dias) => {
-    const fecha = new Date(selectedDate);
-    fecha.setDate(fecha.getDate() + dias);
-    setSelectedDate(fecha.toISOString().split("T")[0]);
+    if (dias === 0) {
+      setSelectedDate(getColombiaDate());
+      return;
+    }
+    setSelectedDate(addDaysToDate(selectedDate, dias));
   };
 
   const isToday = selectedDate === getColombiaDate();
@@ -264,7 +262,7 @@ const MedicoCitas = () => {
   const handleNoShow = async (citaId) => {
     if (
       !window.confirm(
-        'Â¿Marcar como "No asistiÃ³"? Esta acciÃ³n no se puede deshacer.',
+        '¿Marcar como "No asistió"? Esta acción no se puede deshacer.',
       )
     )
       return;
@@ -277,7 +275,7 @@ const MedicoCitas = () => {
         <div>
           <h1 className="text-2xl font-bold text-gray-900">Mis Citas</h1>
           <p className="text-gray-500 mt-1">
-            Gestiona tu agenda mÃ©dica del dÃ­a
+            Gestiona tu agenda médica del día
           </p>
         </div>
         <div className="flex items-center gap-4">
@@ -342,7 +340,7 @@ const MedicoCitas = () => {
               <option value="pendiente">Pendiente</option>
               <option value="completada">Completada</option>
               <option value="cancelada">Cancelada</option>
-              <option value="no_asistio">No asistiÃ³</option>
+              <option value="no_asistio">No asistió</option>
             </select>
           </div>
         </div>
@@ -379,10 +377,10 @@ const MedicoCitas = () => {
                       </p>
                       <div className="flex flex-wrap gap-4 text-sm text-gray-500 mt-1">
                         <span className="flex items-center gap-1">
-                          <Clock className="h-4 w-4" /> {cita.hora || "â€”"}
+                          <Clock className="h-4 w-4" /> {cita.hora || "—"}
                         </span>
                         <span className="flex items-center gap-1">
-                          <Stethoscope className="h-4 w-4" /> {cita.sede || "â€”"}
+                          <Stethoscope className="h-4 w-4" /> {cita.sede || "—"}
                         </span>
                       </div>
                       {/* Mostrar riesgo no-show del paciente */}
@@ -393,7 +391,7 @@ const MedicoCitas = () => {
                           {getRiesgoIcon(riesgos[cita.paciente_id].nivel)}
                           {riesgos[cita.paciente_id].nivel}
                           {riesgos[cita.paciente_id].score !== undefined && (
-                            <> â€¢ {riesgos[cita.paciente_id].score}/100</>
+                            <> • {riesgos[cita.paciente_id].score}/100</>
                           )}
                         </span>
                       )}
@@ -438,7 +436,7 @@ const MedicoCitas = () => {
                   {showDetail.paciente || "Paciente"}
                 </h3>
                 <p className="text-gray-500">
-                  {showDetail.sede || ""} Â·{" "}
+                  {showDetail.sede || ""} ·{" "}
                   {showDetail.hora ? selectedDate + " " + showDetail.hora : ""}
                 </p>
               </div>
@@ -454,16 +452,16 @@ const MedicoCitas = () => {
                 <div>
                   <p className="text-sm text-gray-500">DNI</p>
                   <p className="font-medium">
-                    {showDetail.documento_id || "â€”"}
+                    {showDetail.documento_id || "—"}
                   </p>
                 </div>
                 <div>
                   <p className="text-sm text-gray-500">Sede</p>
-                  <p className="font-medium">{showDetail.sede || "â€”"}</p>
+                  <p className="font-medium">{showDetail.sede || "—"}</p>
                 </div>
                 <div>
                   <p className="text-sm text-gray-500">Hora</p>
-                  <p className="font-medium">{showDetail.hora || "â€”"}</p>
+                  <p className="font-medium">{showDetail.hora || "—"}</p>
                 </div>
                 <div>
                   <p className="text-sm text-gray-500">Estado</p>
@@ -487,7 +485,7 @@ const MedicoCitas = () => {
                       {getRiesgoIcon(riesgos[showDetail.paciente_id].nivel)}
                       {riesgos[showDetail.paciente_id].nivel}
                       {riesgos[showDetail.paciente_id].score !== undefined && (
-                        <> â€¢ {riesgos[showDetail.paciente_id].score}/100</>
+                        <> • {riesgos[showDetail.paciente_id].score}/100</>
                       )}
                     </span>
                   </div>
@@ -506,7 +504,7 @@ const MedicoCitas = () => {
                   </p>
                   <div className="space-y-2 text-sm">
                     <p>
-                      <strong>SÃ­ntomas:</strong>{" "}
+                      <strong>Síntomas:</strong>{" "}
                       {showDetail.preconsulta.sintomas}
                     </p>
                   </div>

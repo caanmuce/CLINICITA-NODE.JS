@@ -91,7 +91,16 @@ const LoginPage = () => {
           rol,
         });
         const token = response.data.token;
-        const userData = response.data.usuario;
+        const rawUser = response.data.usuario;
+        const userId = rawUser?.id ?? rawUser?.usuario_id;
+        const userName = rawUser?.nombre ?? rawUser?.nombre_completo ?? "";
+        const userData = {
+          ...rawUser,
+          id: userId,
+          usuario_id: rawUser?.usuario_id ?? userId,
+          nombre: userName,
+          nombre_completo: rawUser?.nombre_completo ?? userName,
+        };
         login(token, userData);
         const rolUsuario = userData?.rol || userData?.role || "paciente";
         const RUTAS_POR_ROL = {

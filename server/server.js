@@ -55,7 +55,7 @@ const TOKEN_SECRET = process.env.TOKEN_SECRET || "clinicita-clave-local-cambiar-
 const ML_SERVICE_URL = process.env.ML_SERVICE_URL || "http://localhost:8000";
 const ML_SERVICE_SECRET_KEY = process.env.ML_SERVICE_SECRET_KEY;
 
-const DEVELOPER_MODE = process.env.NODE_ENV !== "production" && process.env.DEVELOPER_MODE === "true";
+const DEVELOPER_MODE = String(process.env.DEVELOPER_MODE).toLowerCase() === "true";
 
 if (DEVELOPER_MODE) {
     console.warn("⚠️ DEVELOPER_MODE activo: los médicos podrán recibir citas a cualquier hora.");
@@ -290,14 +290,28 @@ async function initializeAuth() {
 
     await query(`
         CREATE TABLE IF NOT EXISTS whatsapp_sesiones (
-            chat_id VARCHAR(255) NOT NULL PRIMARY KEY,
+            chat_id VARCHAR(255) NOT NULL,
             tipo ENUM('conversacion', 'autorizacion') NOT NULL,
             payload JSON NOT NULL,
             expira_en DATETIME NOT NULL,
             actualizado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            PRIMARY KEY (chat_id, tipo),
             KEY idx_whatsapp_sesiones_expira (expira_en)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     `);
+    try {
+        const pkCheck = await query(`
+            SELECT COLUMN_NAME
+            FROM information_schema.KEY_COLUMN_USAGE
+            WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'whatsapp_sesiones' AND CONSTRAINT_NAME = 'PRIMARY'
+        `);
+        const pkCols = pkCheck.map(r => r.COLUMN_NAME);
+        if (pkCols.length === 1 && pkCols[0] === 'chat_id') {
+            await query("ALTER TABLE whatsapp_sesiones DROP PRIMARY KEY, ADD PRIMARY KEY (chat_id, tipo)");
+        }
+    } catch (e) {
+        // Ignorar si no aplica
+    }
     await query(`
         CREATE TABLE IF NOT EXISTS recordatorios (
             recordatorio_id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -584,7 +598,14 @@ app.post("/api/auth/login", async (req, res) => {
         res.json({
             mensaje: "Inicio de sesión correcto",
             token: createToken(user),
-            usuario: { id: user.usuario_id, nombre: user.nombre_completo, correo: user.correo, rol: user.rol }
+            usuario: {
+                id: user.usuario_id,
+                usuario_id: user.usuario_id,
+                nombre: user.nombre_completo,
+                nombre_completo: user.nombre_completo,
+                correo: user.correo,
+                rol: user.rol
+            }
         });
     } catch (error) {
         console.error("Error en login:", error.message);
@@ -654,7 +675,7 @@ app.get("/api/horarios", requireAuth, requireRole("paciente", "recepcionista", "
 
     try {
         const franjas = DEVELOPER_MODE
-            ? [{ inicio: "00:00", fin: "24:00", duracion_slot: 1 }]
+            ? [{ inicio: "00:00", fin: "24:00", duracion_slot: Number(process.env.DEVELOPER_SLOT_MINUTES) || 30 }]
             : await query(
                 `SELECT TIME_FORMAT(hora_inicio, '%H:%i') AS inicio,
                         TIME_FORMAT(hora_fin, '%H:%i') AS fin,
@@ -1648,7 +1669,16 @@ app.get("/api/usuarios/me", requireAuth, async (req, res) => {
             WHERE u.usuario_id = ? AND u.activo = 1
         `, [req.user.id]);
         if (!users.length) return res.status(404).json({ mensaje: "Usuario no encontrado" });
-        res.json({ usuario: users[0] });
+        const usuario = users[0];
+        res.json({
+            usuario: {
+                ...usuario,
+                id: usuario.usuario_id,
+                usuario_id: usuario.usuario_id,
+                nombre: usuario.nombre_completo,
+                nombre_completo: usuario.nombre_completo
+            }
+        });
     } catch (error) {
         console.error("Error obteniendo perfil:", error.message);
         res.status(500).json({ mensaje: "No fue posible obtener el perfil" });
@@ -1679,7 +1709,7 @@ app.post("/api/auth/recuperar", authLimiter, validar(schemas.recuperarClave), as
 
         // TODO: Enviar email con el token (en desarrollo solo log)
         console.log(`[DEV] Token de recuperación para ${correo}: ${token}`);
-        console.log(`[DEV] Link: http://localhost:3000/pages/recuperar.html?token=${token}`);
+        console.log(`[DEV] Link: http://localhost:3000/recuperar?token=${token}`);
 
         res.json({ mensaje: "Si el correo existe, recibirá instrucciones para restablecer su contraseña" });
     } catch (error) {
@@ -2113,7 +2143,7 @@ app.put("/api/citas/:id/estado", requireAuth, requireRole("medico", "recepcionis
         if (!transicionCitaValida(cita.estado, estado, req.user.rol)) {
             return res.status(400).json({ mensaje: `Transición de estado no válida: ${cita.estado} → ${estado}` });
         }
-        if (cita.fecha > hoyClinica() && !["Cancelada"].includes(estado)) {
+        if (cita.fecha > hoyClinica() && !["Cancelada", "Confirmada"].includes(estado)) {
             return res.status(409).json({ mensaje: "No puedes cambiar el estado de una cita futura" });
         }
 

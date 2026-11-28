@@ -16,6 +16,7 @@ import { Link } from "react-router-dom";
 import { citasApi } from "../../api/citas";
 import { listaEsperaApi } from "../../api/listaEspera";
 import { pacientesApi } from "../../api/pacientes";
+import { parseLocalDate } from "../../utils/dateUtils";
 
 const CLINICITA = {
   teal: "#0D9488",
@@ -27,7 +28,9 @@ const CLINICITA = {
 
 const formatDate = (dateStr) => {
   if (!dateStr) return "—";
-  const date = new Date(dateStr);
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(dateStr)
+    ? parseLocalDate(dateStr)
+    : new Date(dateStr);
   return date.toLocaleDateString("es-CO", {
     weekday: "short",
     day: "numeric",

@@ -15,10 +15,13 @@ import {
   Send,
 } from "lucide-react";
 import { listaEsperaApi } from "../../api/listaEspera";
+import { parseLocalDate } from "../../utils/dateUtils";
 
 const formatDate = (dateStr) => {
   if (!dateStr) return "—";
-  const date = new Date(dateStr);
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(dateStr)
+    ? parseLocalDate(dateStr)
+    : new Date(dateStr);
   return date.toLocaleDateString("es-CO", {
     weekday: "long",
     day: "numeric",
@@ -32,7 +35,9 @@ const formatDate = (dateStr) => {
 
 const formatDateShort = (dateStr) => {
   if (!dateStr) return "—";
-  const date = new Date(dateStr);
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(dateStr)
+    ? parseLocalDate(dateStr)
+    : new Date(dateStr);
   return date.toLocaleDateString("es-CO", {
     day: "numeric",
     month: "short",

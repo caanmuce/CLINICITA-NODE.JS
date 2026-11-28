@@ -1,12 +1,7 @@
 // src/routes/AppRoutes.jsx
 
-import React, { Suspense } from "react";
-import {
-  BrowserRouter as Router,
-  Routes,
-  Route,
-  Navigate,
-} from "react-router-dom";
+import React from "react";
+import { Routes, Route, Navigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { ProtectedRoute } from "../components/layout/ProtectedRoute";
 import { RoleLayout } from "../components/layout/RoleLayout";
@@ -44,11 +39,10 @@ import { AdminListaEspera } from "../pages/admin/ListaEspera";
 import { AdminEspecialidades } from "../pages/admin/Especialidades";
 import { AdminHorarios } from "../pages/admin/Horarios";
 function AppRoutes() {
-  const { user, loading, isAuthenticated } = useAuth();
+  useAuth();
 
   return (
-    <Router>
-      <Routes>
+    <Routes>
         <Route path="/" element={<LandingPage />} />
         <Route path="/login" element={<LoginPage />} />
         <Route path="/registro" element={<RegisterPage />} />
@@ -127,8 +121,7 @@ function AppRoutes() {
         </Route>
 
         <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
-    </Router>
+    </Routes>
   );
 }
 

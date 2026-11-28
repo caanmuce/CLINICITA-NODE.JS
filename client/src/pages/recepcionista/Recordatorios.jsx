@@ -11,10 +11,13 @@ import {
   XCircle,
 } from "lucide-react";
 import { recordatoriosApi } from "../../api/recordatorios";
+import { parseLocalDate } from "../../utils/dateUtils";
 
 const formatDateTime = (dateStr) => {
   if (!dateStr) return "—";
-  const date = new Date(dateStr);
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(dateStr)
+    ? parseLocalDate(dateStr)
+    : new Date(dateStr);
   return date.toLocaleString("es-CO", {
     day: "numeric",
     month: "short",

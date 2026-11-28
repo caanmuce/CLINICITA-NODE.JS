@@ -1,6 +1,7 @@
 import axios from "axios";
 
 // Usamos '/api' para aprovechar el proxy de Vite configurado en vite.config.js
+export const UNAUTHORIZED_EVENT = "clinicita:unauthorized";
 const apiClient = axios.create({
   baseURL: "/api",
   headers: {
@@ -43,12 +44,21 @@ apiClient.interceptors.response.use(
           data?.errores ||
           "Datos inválidos. Revisa el formulario.";
         break;
-      case 401:
-        localStorage.removeItem("authToken");
-        localStorage.removeItem("clinicita_usuario");
-        error.userMessage =
-          "Tu sesión ha expirado. Por favor, inicia sesión nuevamente.";
+      case 401: {
+        const requestUrl = error.config?.url || "";
+        const isLoginRequest = /(?:^|\/)auth\/login(?:\?|$)/.test(requestUrl);
+        if (!isLoginRequest) {
+          localStorage.removeItem("authToken");
+          localStorage.removeItem("clinicita_usuario");
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+          }
+        }
+        error.userMessage = isLoginRequest
+          ? data?.mensaje || "Correo, contraseña o rol incorrectos."
+          : "Tu sesión ha expirado. Por favor, inicia sesión nuevamente.";
         break;
+      }
       case 403:
         error.userMessage =
           data?.mensaje || "No tienes permiso para realizar esta acción.";
