@@ -239,7 +239,7 @@ CREATE TABLE `whatsapp_sesiones` (
   `payload` json NOT NULL,
   `expira_en` datetime NOT NULL,
   `actualizado_en` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
-  PRIMARY KEY (`chat_id`),
+  PRIMARY KEY (`chat_id`, `tipo`),
   KEY `idx_whatsapp_sesiones_expira` (`expira_en`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
@@ -620,7 +620,7 @@ CREATE TABLE IF NOT EXISTS `whatsapp_sesiones` (
   `payload` json NOT NULL,
   `expira_en` datetime NOT NULL,
   `actualizado_en` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
-  PRIMARY KEY (`chat_id`),
+  PRIMARY KEY (`chat_id`, `tipo`),
   KEY `idx_whatsapp_sesiones_expira` (`expira_en`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 

@@ -1,4 +1,4 @@
-const cron = require("node-cron");
+﻿const cron = require("node-cron");
 const axios = require("axios");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -10,14 +10,37 @@ const CONVERSACION_TTL_MS = Number(process.env.WHATSAPP_CONVERSATION_TTL_MS) || 
 const CLINIC_TIMEZONE = process.env.CLINIC_TIMEZONE || "America/Bogota";
 const CLINIC_UTC_OFFSET = process.env.CLINIC_UTC_OFFSET || "-05:00";
 const DEBUG = process.env.DEBUG === "true";
-const ONLY_REMINDER_RECIPIENTS = process.env.WHATSAPP_ONLY_REMINDER_RECIPIENTS !== "false";
+function parseBooleanEnv(value, defaultValue = false) {
+    if (typeof value === "boolean") return value;
+    if (value === undefined || value === null) return defaultValue;
+    return ["true", "1", "yes", "on"].includes(String(value).trim().toLowerCase());
+}
+
+const ONLY_REMINDER_RECIPIENTS = parseBooleanEnv(process.env.WHATSAPP_ONLY_REMINDER_RECIPIENTS, true);
 
 // Las autorizaciones de respuesta a recordatorios duran 24 h.
 const VENTANA_VALIDACION_REMINDER_MS = 24 * 60 * 60 * 1000;
 
-function limpiarTelefonoParaValidacion(telefono) {
+function normalizarTelefono(telefono) {
     if (!telefono) return "";
-    return String(telefono).replace(/[^0-9]/g, "");
+    let numero = String(telefono).replace(/[^0-9]/g, "");
+    if (numero.startsWith("00")) numero = numero.slice(2);
+    const codigoPais = String(process.env.WHATSAPP_COUNTRY_CODE || "57").replace(/[^0-9]/g, "");
+    if (numero.length === 10 && codigoPais) numero = `${codigoPais}${numero}`;
+    return numero;
+}
+
+function telefonosCoinciden(telefonoA, telefonoB) {
+    const a = normalizarTelefono(telefonoA);
+    const b = normalizarTelefono(telefonoB);
+    if (!a || !b) return false;
+    if (a === b) return true;
+    // Permite comparar +57XXXXXXXXXX con XXXXXXXXXX y formatos con espacios/guiones.
+    return a.length >= 9 && b.length >= 9 && a.slice(-9) === b.slice(-9);
+}
+
+function limpiarTelefonoParaValidacion(telefono) {
+    return normalizarTelefono(telefono);
 }
 
 function debugLog(mensaje) {
@@ -66,7 +89,7 @@ async function eliminarSesion(query, chatId, tipo = "conversacion") {
 }
 
 const COOLDOWN_NO_REGISTRADO_MS = Number(process.env.WHATSAPP_UNREGISTERED_COOLDOWN_MS) || 24 * 60 * 60 * 1000;
-const MENSAJE_NO_REGISTRADO = "Este es un canal exclusivo para pacientes registrados de CliniCita. Para vincular tu cuenta, envía: Vincular <documento> (desde el teléfono registrado) o Vincular <documento> <últimos 4 dígitos del teléfono>.";
+const MENSAJE_NO_REGISTRADO = "Este es un canal exclusivo para pacientes registrados de CliniCita. Para vincular tu cuenta, envÃ­a: Vincular <documento> (desde el telÃ©fono registrado) o Vincular <documento> <Ãºltimos 4 dÃ­gitos del telÃ©fono>.";
 
 async function buscarPacienteRemitente(query, telefono, lid) {
     if (lid) {
@@ -76,16 +99,12 @@ async function buscarPacienteRemitente(query, telefono, lid) {
         );
         if (porLid.length) return porLid[0];
     }
-    const numero = limpiarTelefono(telefono);
+    const numero = normalizarTelefono(telefono);
     if (!numero) return null;
     const pacientes = await query(
         "SELECT paciente_id, telefono_whatsapp FROM pacientes WHERE telefono_whatsapp IS NOT NULL AND telefono_whatsapp <> ''"
     );
-    const ultimosDigitos = numero.slice(-10);
-    return pacientes.find((paciente) => {
-        const registrado = limpiarTelefono(paciente.telefono_whatsapp);
-        return registrado === numero || (registrado.length >= 10 && registrado.slice(-10) === ultimosDigitos);
-    }) || null;
+    return pacientes.find((paciente) => telefonosCoinciden(paciente.telefono_whatsapp, numero)) || null;
 }
 
 async function informarRemitenteNoRegistrado(query, msg, chatId) {
@@ -117,15 +136,15 @@ async function enviarWhatsApp(client, query, { pacienteId, citaId, telefono, men
               AND c.estado IN ('Pendiente', 'Confirmada')
         `, [pacienteId, citaId]);
         const autorizado = autorizados[0]
-            && limpiarTelefono(autorizados[0].telefono_whatsapp) === numero;
+            && telefonosCoinciden(autorizados[0].telefono_whatsapp, numero);
         if (!autorizado) {
-            console.warn(`Mensaje omitido: el número no pertenece al paciente autorizado para la cita ${citaId}`);
+            console.warn(`Mensaje omitido: el nÃºmero no pertenece al paciente autorizado para la cita ${citaId}`);
             return false;
         }
 
         const contacto = await client.getNumberId(numero);
         if (!contacto) {
-            console.warn(`WhatsApp no tiene un usuario registrado para el número ${numero}`);
+            console.warn(`WhatsApp no tiene un usuario registrado para el nÃºmero ${numero}`);
             return false;
         }
 
@@ -142,7 +161,13 @@ async function obtenerTelefonoEntrante(client, msg) {
     const telefonoFormateado = contacto?.getFormattedNumber
         ? await contacto.getFormattedNumber().catch(() => "")
         : "";
-    const candidato = contacto?.number || telefonoFormateado;
+    let candidato = contacto?.number || telefonoFormateado;
+
+    // Si msg.from es un nÃºmero de WhatsApp tradicional (@c.us o @s.whatsapp.net), extraerlo si no hay candidato
+    if (!candidato && msg.from && (String(msg.from).endsWith("@c.us") || String(msg.from).endsWith("@s.whatsapp.net"))) {
+        candidato = String(msg.from).split("@")[0];
+    }
+
     if (candidato && !String(msg.from).endsWith("@lid")) return candidato;
 
     if (!String(msg.from).endsWith("@lid") || !client.pupPage) return candidato || "";
@@ -162,7 +187,7 @@ async function obtenerTelefonoEntrante(client, msg) {
                 const numero = resultado?.user || resultado?.number || resultado?._serialized;
                 if (numero && !String(numero).includes("@lid")) return numero;
             } catch (error) {
-                // WhatsApp cambia estos módulos internos con frecuencia.
+                // WhatsApp cambia estos mÃ³dulos internos con frecuencia.
             }
         }
         return "";
@@ -172,11 +197,11 @@ async function obtenerTelefonoEntrante(client, msg) {
 }
 
 async function puedeResponderEnPruebas(query, telefono, lid, consulta = "") {
-    if (ONLY_REMINDER_RECIPIENTS === false) {
+    if (!ONLY_REMINDER_RECIPIENTS) {
         return true;
     }
 
-    const telLimpio = limpiarTelefonoParaValidacion(telefono);
+    const telLimpio = normalizarTelefono(telefono);
     const remitenteKey = telLimpio || lid || "";
 
     // 1. Validar autorización persistida (24 h) para este remitente.
@@ -199,21 +224,45 @@ async function puedeResponderEnPruebas(query, telefono, lid, consulta = "") {
         }
     }
 
-    // 2. Validar si existe un recordatorio activo pendiente en la base de datos para este número/LID
-    const citaRecordatorio = await obtenerCitaDelUltimoRecordatorio(query, telefono, lid);
-    if (citaRecordatorio) {
+    // 2. Validar cita activa o recordatorio asociado antes de crear sesión o invocar IA.
+    const citaAutorizada = await obtenerCitaAutorizada(query, telefono, lid);
+    if (citaAutorizada) {
         if (remitenteKey) {
             await guardarSesion(query, remitenteKey, "autorizacion", { timestamp: Date.now() }, VENTANA_VALIDACION_REMINDER_MS);
         }
         return true;
     }
 
-    debugLog(`[WhatsApp] Mensaje ignorado estrictamente: el remitente (tel: ${telefono || "n/d"}, lid: ${lid || "n/d"}) no tiene un recordatorio activo pendiente.`);
+    debugLog(`[FILTER] Mensaje ignorado de número no autorizado: ${telefono || lid || "desconocido"}`);
     return false;
 }
 
+async function obtenerCitaAutorizada(query, telefono, lid) {
+    const numero = normalizarTelefono(telefono);
+    if (!numero && !lid) return null;
+
+    const filas = await query(`
+        SELECT c.cita_id, c.fecha_cita, c.hora_cita, c.estado, c.paciente_id,
+               p.nombre_completo AS paciente, p.telefono_whatsapp, p.whatsapp_lid,
+               r.recordatorio_id, r.estado_entrega, r.fecha_envio
+        FROM pacientes p
+        JOIN citas c ON c.paciente_id = p.paciente_id
+        LEFT JOIN recordatorios r ON r.cita_id = c.cita_id
+        WHERE c.estado IN ('Pendiente', 'Confirmada')
+           OR (r.recordatorio_id IS NOT NULL AND r.estado_entrega IN ('Enviado', 'Entregado', 'Pendiente'))
+        ORDER BY r.fecha_envio DESC
+        LIMIT 500
+    `);
+
+    return filas.find((fila) => {
+        const mismoLid = lid && fila.whatsapp_lid === lid;
+        const mismoTelefono = numero && telefonosCoinciden(fila.telefono_whatsapp, numero);
+        return mismoLid || mismoTelefono;
+    }) || null;
+}
+
 async function obtenerCitaDelUltimoRecordatorio(query, telefono, lid) {
-    const numero = limpiarTelefono(telefono);
+    const numero = normalizarTelefono(telefono);
     if (!numero && !lid) return null;
 
     const citas = await query(`
@@ -233,8 +282,7 @@ async function obtenerCitaDelUltimoRecordatorio(query, telefono, lid) {
     `);
 
     return citas.find((cita) => {
-        const mismoTelefono = numero
-            && limpiarTelefono(cita.telefono_whatsapp).slice(-10) === numero.slice(-10);
+        const mismoTelefono = numero && telefonosCoinciden(cita.telefono_whatsapp, numero);
         const mismoLid = lid && cita.whatsapp_lid === lid;
         return mismoTelefono || mismoLid;
     }) || null;
@@ -256,13 +304,13 @@ function clasificarLocal(consulta) {
     if (/\b(cancelar|cancelo|cancela|anular|anulo|anula|eliminar\s+cita|no\s+podre\s+asistir|no\s+voy\s+a\s+ir)\b/.test(texto)) return { intencion: "CANCELAR", sintomas_detalles: "" };
     if (/\b(confirmar|confirmo|confirma|asistire|alli\s+estare|asistencia)\b/.test(texto)) return { intencion: "CONFIRMAR", sintomas_detalles: "" };
     if (/\b(reprogramar|reprograma|reprogramo|reagendar|reagendo|cambiar\s+cita|cambiar\s+(?:la\s+)?fecha|cambiar\s+(?:la\s+)?hora|cambio\s+de\s+cita|mover\s+cita|posponer|aplazar|pasar\s+la\s+cita|postergar)\b/.test(texto)) return { intencion: "REPROGRAMAR", sintomas_detalles: "" };
-    if (/\b(dolor|duele|fiebre|tos|sintoma|mareo|nausea|malestar|ardor|vomit|diarrea|sangrado|presion|estomago|cabeza|espalda|pecho|garganta)\b/.test(texto)) {
+    if (/\b(dolor|duele|fiebre|tos|sintoma|sintomas|mareo|nausea|malestar|ardor|vomit|diarrea|sangrado|presion|estomago|cabeza|espalda|pecho|garganta|preconsulta)\b/.test(texto)) {
         return { intencion: "SINTOMAS", sintomas_detalles: consulta };
     }
     return { intencion: "OTRO", sintomas_detalles: "" };
 }
 
-const INTENCIONES_VALIDAS = new Set(["CONFIRMAR", "CANCELAR", "REPROGRAMAR", "SINTOMAS", "OTRO"]);
+const INTENCIONES_VALIDAS = new Set(["CONFIRMAR", "CANCELAR", "REPROGRAMAR", "SINTOMAS", "PRECONSULTA", "OTRO"]);
 
 function normalizarClasificacion(resultado) {
     let clasificacion = resultado;
@@ -276,7 +324,8 @@ function normalizarClasificacion(resultado) {
     }
 
     if (!clasificacion || typeof clasificacion !== "object") return null;
-    const intencion = String(clasificacion.intencion || "").trim().toUpperCase();
+    let intencion = String(clasificacion.intencion || "").trim().toUpperCase();
+    if (intencion === "PRECONSULTA") intencion = "SINTOMAS";
     if (!INTENCIONES_VALIDAS.has(intencion)) return null;
     return {
         intencion,
@@ -303,16 +352,54 @@ async function clasificarConFallback(consulta, clasificarLLM) {
 }
 
 function esRespuestaNegativa(texto) {
-    return /^(no|nop|no gracias|ninguno|ninguna|esta bien|está bien|correcto|correcta)[.!\s]*$/i.test(texto.trim());
+    return /^(no|nop|no gracias|ninguno|ninguna|esta bien|estÃ¡ bien|correcto|correcta)[.!\s]*$/i.test(texto.trim());
 }
 
 function esRespuestaAfirmativa(texto) {
-    return /^(si|sí|s[ií] claro|claro|correcto|agregar|cambiar)[.!\s]*$/i.test(texto.trim());
+    return /^(si|sÃ­|s[iÃ­] claro|claro|correcto|agregar|cambiar)[.!\s]*$/i.test(texto.trim());
 }
 
-async function crearClasificador() {
+// FunciÃ³n que verifica si la consulta del usuario estÃ¡ dentro del dominio permitido
+const esSolicitudPermitida = (texto) => {
+    const lowered = texto.toLowerCase().trim();
+
+    // Filtro de rechazo estricto: prohibiciones explÃ­citas de recetas directas o temas ajenos flagrantes
+    const prohibidos = [
+        // 1. Recetas o solicitar medicamentos directos
+        /receta\s+m[Ã©e]dica|receta|prescripci[Ã³o]n|pastilla|dosis|f[Ã¡a]rmaco|recomendar\s+pastillas|recetar|qu[Ã©e]\s+(?:puedo|debo|me)\s+tomo?\b/i,
+        // 2. Literatura, libros, reseÃ±as o temas culturales
+        /libro|literatura|novela|reseÃ±a|cultura|poesÃ­a|autor|cuento|obra\s+literaria|historia\s+del\s+arte/i,
+        // 3. Cocina, entretenimiento, pelÃ­culas o trivialidades
+        /cocina|receta\s+de\s+cocina|cocinar|pelÃ­cula|cine|entretenimiento|juego|trivialidad|chiste|mÃºsica|serie|actor|actriz|famoso/i,
+        // 4. ProgramaciÃ³n, desarrollo de software u otros temas tÃ©cnicos ajenos a la clÃ­nica
+        /programaciÃ³n|desarrollo\s+de\s+software|cÃ³digo|javascript|python|sql|html|css|bug|servidor|api|react|node|git|framework|algoritmo/i
+    ];
+
+    if (prohibidos.some((p) => p.test(lowered))) {
+        return false;
+    }
+
+    // Preguntas de seguimiento, dudas de fechas, dÃ­as, confirmaciones, preguntas cortas (<= 60 chars) o con signos de interrogaciÃ³n
+    const esPreguntaSeguimiento = /[\?Â¿]|^(maÃ±ana|hoy|ayer|el|la|es|no|si|sÃ­|seguro|cuando|cuÃ¡ndo|a quÃ© hora|a que hora|en serio)\b/i.test(lowered)
+        || /\b(maÃ±ana|hoy|lunes|martes|mi[Ã©e]rcoles|jueves|viernes|s[Ã¡a]bado|domingo|\d{1,2})\b/i.test(lowered)
+        || lowered.length <= 60;
+
+    if (esPreguntaSeguimiento) {
+        return true;
+    }
+
+    const patrones = [
+        /cita/, /agenda/, /horario/, /horarios/, /ubicaci[Ã³o]n/, /admis[iÃ­]on/, /registro/, /consulta/, /recepcionista/, /agendar/, /programar/, /cancelar cita/, /confirmar cita/, /reagendar/, /reprogramar/, /informaci[Ã³o]n de la cl[Ã­i]nica/, /clÃ­nica/, /clÃ­nicita/, /atenciÃ³n/, /administrativ[oa]/,
+        /^(hola|buenas|buenos dÃ­as|buenas tardes|buenas noches|gracias|ayuda)\b/, /qu[Ã©e] puedes hacer/, /c[Ã³o]mo est[Ã¡a]s/, /paciente/, /m[Ã©e]dico/, /doctor/, /s[Ã­i]ntoma/, /preconsulta/,
+        /dolor/, /duele/, /fiebre/, /tos/, /mareo/, /n[Ã¡a]usea/, /malestar/, /ardor/, /v[Ã³o]mit/, /diarrea/, /sangrado/, /presi[Ã³o]n/, /est[Ã³o]mago/, /cabeza/, /pecho/, /espalda/, /garganta/, /me siento mal/
+    ];
+    return patrones.some((p) => p.test(lowered));
+};
+
+const mensajeRechazoEstandar = "Como asistente de CliniCita solo puedo orientarte sobre citas, horarios y servicios de la clÃ­nica. Si necesitas ayuda con tus citas, escribe 0 para ver el menÃº principal.";
+
+async function crearClasificadorOmniRoute() {
     if (!process.env.OMNIROUTE_API_KEY) {
-        console.warn("[OmniRoute] Deshabilitada: OMNIROUTE_API_KEY está vacía");
         return null;
     }
     try {
@@ -333,14 +420,14 @@ async function crearClasificador() {
                 return contenido.map((parte) => parte?.text || "").join("");
             }
             if (typeof contenido !== "string" || !contenido.trim()) {
-                throw new Error("OmniRoute devolvió una respuesta sin contenido");
+                throw new Error("OmniRoute devolviÃ³ una respuesta sin contenido");
             }
             return contenido;
         };
         const normalizarResultadoLLM = (resultado) => {
             const clasificacion = normalizarClasificacion(resultado);
             if (!clasificacion) {
-                throw new Error("OmniRoute devolvió una clasificación inválida");
+                throw new Error("OmniRoute devolviÃ³ una clasificaciÃ³n invÃ¡lida");
             }
             return clasificacion;
         };
@@ -356,61 +443,24 @@ async function crearClasificador() {
                         },
                         {
                             role: "user",
-                            content: `Clasifica este mensaje de un paciente. Responde solo JSON válido con las claves intencion y sintomas_detalles. intencion debe ser CONFIRMAR, CANCELAR, REPROGRAMAR, SINTOMAS u OTRO.
+                            content: `Clasifica este mensaje de un paciente. Responde solo JSON vÃ¡lido con las claves intencion y sintomas_detalles. intencion debe ser CONFIRMAR, CANCELAR, REPROGRAMAR, SINTOMAS u OTRO.
 REPROGRAMAR incluye: reprogramar, reagendar, cambiar fecha, cambiar hora, mover cita, posponer, aplazar y pasar la cita.
-CANCELAR incluye: cancelar, anular, eliminar cita, no podré asistir y no voy a ir.
-CONFIRMAR incluye: confirmar, asistiré, allí estaré y confirmo.
+CANCELAR incluye: cancelar, anular, eliminar cita, no podrÃ© asistir y no voy a ir.
+CONFIRMAR incluye: confirmar, asistirÃ©, allÃ­ estarÃ© y confirmo.
+SINTOMAS o PRECONSULTA incluye: sÃ­ntomas de preconsulta, dolor, fiebre, malestar, tos, diarrea, etc.
 Mensaje: "${consulta}"`
                         }
                     ]
                 });
                 const resultado = JSON.parse(extraerTexto(response).replace(/```json|```/gi, "").trim());
                 const clasificacion = normalizarResultadoLLM(resultado);
-                debugLog(`[OmniRoute] Clasificación: ${clasificacion.intencion}`);
+                debugLog(`[OmniRoute] ClasificaciÃ³n: ${clasificacion.intencion}`);
                 return clasificacion;
             } catch (error) {
                 console.error(`[OmniRoute] Error clasificando: ${error.message}`);
                 throw error;
             }
         };
-        // Función que verifica si la consulta del usuario está dentro del dominio permitido
-        const esSolicitudPermitida = (texto) => {
-            const lowered = texto.toLowerCase().trim();
-
-            // Filtro de rechazo estricto: prohibiciones explícitas de recetas directas o temas ajenos flagrantes
-            const prohibidos = [
-                // 1. Recetas o solicitar medicamentos directos
-                /receta\s+m[ée]dica|receta|prescripci[óo]n|pastilla|dosis|f[áa]rmaco|recomendar\s+pastillas|recetar|qu[ée]\s+(?:puedo|debo|me)\s+tomo?\b/i,
-                // 2. Literatura, libros, reseñas o temas culturales
-                /libro|literatura|novela|reseña|cultura|poesía|autor|cuento|obra\s+literaria|historia\s+del\s+arte/i,
-                // 3. Cocina, entretenimiento, películas o trivialidades
-                /cocina|receta\s+de\s+cocina|cocinar|película|cine|entretenimiento|juego|trivialidad|chiste|música|serie|actor|actriz|famoso/i,
-                // 4. Programación, desarrollo de software u otros temas técnicos ajenos a la clínica
-                /programación|desarrollo\s+de\s+software|código|javascript|python|sql|html|css|bug|servidor|api|react|node|git|framework|algoritmo/i
-            ];
-
-            if (prohibidos.some((p) => p.test(lowered))) {
-                return false;
-            }
-
-            // Preguntas de seguimiento, dudas de fechas, días, confirmaciones, preguntas cortas (<= 60 chars) o con signos de interrogación
-            const esPreguntaSeguimiento = /[\?¿]|^(mañana|hoy|ayer|el|la|es|no|si|sí|seguro|cuando|cuándo|a qué hora|a que hora|en serio)\b/i.test(lowered)
-                || /\b(mañana|hoy|lunes|martes|mi[ée]rcoles|jueves|viernes|s[áa]bado|domingo|\d{1,2})\b/i.test(lowered)
-                || lowered.length <= 60;
-
-            if (esPreguntaSeguimiento) {
-                return true;
-            }
-
-            const patrones = [
-                /cita/, /agenda/, /horario/, /horarios/, /ubicaci[óo]n/, /admis[ií]on/, /registro/, /consulta/, /recepcionista/, /agendar/, /programar/, /cancelar cita/, /confirmar cita/, /reagendar/, /reprogramar/, /informaci[óo]n de la cl[íi]nica/, /clínica/, /clínicita/, /atención/, /administrativ[oa]/,
-                /^(hola|buenas|buenos días|buenas tardes|buenas noches|gracias|ayuda)\b/, /qu[ée] puedes hacer/, /c[óo]mo est[áa]s/, /paciente/, /m[ée]dico/, /doctor/, /s[íi]ntoma/, /preconsulta/,
-                /dolor/, /duele/, /fiebre/, /tos/, /mareo/, /n[áa]usea/, /malestar/, /ardor/, /v[óo]mit/, /diarrea/, /sangrado/, /presi[óo]n/, /est[óo]mago/, /cabeza/, /pecho/, /espalda/, /garganta/, /me siento mal/
-            ];
-            return patrones.some((p) => p.test(lowered));
-        };
-
-        const mensajeRechazoEstandar = "Como asistente de CliniCita solo puedo orientarte sobre citas, horarios y servicios de la clínica. Si necesitas ayuda con tus citas, escribe 0 para ver el menú principal.";
 
         const responder = async (consulta, citasActivas = []) => {
             try {
@@ -420,22 +470,22 @@ Mensaje: "${consulta}"`
                 }
                 debugLog(`[OmniRoute] Generando respuesta: "${consulta}"`);
                 const infoCitas = citasActivas && citasActivas.length > 0
-                    ? `\n\n[INFORMACIÓN DE CITAS ACTIVAS DEL PACIENTE]:\n` + citasActivas.map(c => `- Cita ID ${c.cita_id}: ${formatoCita(c)} (Estado: ${c.estado})`).join('\n')
-                    : `\n\n[INFORMACIÓN DE CITAS ACTIVAS]: El paciente no tiene citas activas actualmente.`;
+                    ? `\n\n[INFORMACIÃ“N DE CITAS ACTIVAS DEL PACIENTE]:\n` + citasActivas.map(c => `- Cita ID ${c.cita_id}: ${formatoCita(c)} (Estado: ${c.estado})`).join('\n')
+                    : `\n\n[INFORMACIÃ“N DE CITAS ACTIVAS]: El paciente no tiene citas activas actualmente.`;
 
                 const response = await cliente.post("/chat/completions", {
                     model: modelo,
                     messages: [
                         {
                             role: "system",
-                            content: `Eres el asistente operativo y de gestión clínica exclusivo para CliniCita. Tu dominio de respuesta se restringe estrictamente a: agendamiento de citas, horarios de atención, ubicaciones, procesos de admisión y guía administrativa básica de la clínica.
+                            content: `Eres el asistente operativo y de gestiÃ³n clÃ­nica exclusivo para CliniCita. Tu dominio de respuesta se restringe estrictamente a: agendamiento de citas, horarios de atenciÃ³n, ubicaciones, procesos de admisiÃ³n y guÃ­a administrativa bÃ¡sica de la clÃ­nica.
 
 REGLAS ESTRICTAS DE SEGURIDAD Y OPERACIONES:
-1. ACCIONES DE CITAS: Tienes TERMINANTEMENTE PROHIBIDO afirmar o simular que has cancelado, confirmado, agendado o reprogramado una cita médica por tu cuenta. Tú eres únicamente un modelo de lenguaje y NO tienes permisos para modificar la base de datos de citas. Si el usuario te pide cancelar, confirmar o reprogramar una cita, debes indicarle claramente que esa acción la ejecuta el sistema operativo o guiarlo para escribir '0' o 'MENU' para gestionarla desde el menú.
-2. DIAGNÓSTICO Y MEDICAMENTOS: Tienes PROHIBIDO emitir diagnósticos médicos, prescribir tratamientos o sugerir medicamentos o remedios.
-3. MANEJO DE SÍNTOMAS: Si el paciente menciona síntomas físicos (ej. dolor de cabeza, dolor de estómago, fiebre, malestar), NUNCA le des recetas ni diagnósticos. Aclárale con empatía que como asistente virtual no puedes recetar medicamentos ni diagnosticar, y recomiéndale registrar sus síntomas en su ficha de preconsulta (Opción 2 del menú) para que su médico los revise antes de la consulta, o acudir a urgencias si es una emergencia.
-4. TEMAS PROHIBIDOS: Literatura, libros, cocina, entretenimiento, películas, chistes, desarrollo de software o temas ajenos a la clínica.
-Responde con amabilidad pero con firmeza y concisión (máximo dos párrafos).${infoCitas}`
+1. ACCIONES DE CITAS: Tienes TERMINANTEMENTE PROHIBIDO afirmar o simular que has cancelado, confirmado, agendado o reprogramado una cita mÃ©dica por tu cuenta. TÃº eres Ãºnicamente un modelo de lenguaje y NO tienes permisos para modificar la base de datos de citas. Si el usuario te pide cancelar, confirmar o reprogramar una cita, debes indicarle claramente que esa acciÃ³n la ejecuta el sistema operativo o guiarlo para escribir '0' o 'MENU' para gestionarla desde el menÃº.
+2. DIAGNÃ“STICO Y MEDICAMENTOS: Tienes PROHIBIDO emitir diagnÃ³sticos mÃ©dicos, prescribir tratamientos o sugerir medicamentos o remedios.
+3. MANEJO DE SÃNTOMAS: Si el paciente menciona sÃ­ntomas fÃ­sicos (ej. dolor de cabeza, dolor de estÃ³mago, fiebre, malestar), NUNCA le des recetas ni diagnÃ³sticos. AclÃ¡rale con empatÃ­a que como asistente virtual no puedes recetar medicamentos ni diagnosticar, y recomiÃ©ndale registrar sus sÃ­ntomas en su ficha de preconsulta (OpciÃ³n 2 del menÃº) para que su mÃ©dico los revise antes de la consulta, o acudir a urgencias si es una emergencia.
+4. TEMAS PROHIBIDOS: Literatura, libros, cocina, entretenimiento, pelÃ­culas, chistes, desarrollo de software o temas ajenos a la clÃ­nica.
+Responde con amabilidad pero con firmeza y concisiÃ³n (mÃ¡ximo dos pÃ¡rrafos).${infoCitas}`
                         },
                         { role: "user", content: consulta }
                     ]
@@ -457,11 +507,11 @@ Responde con amabilidad pero con firmeza y concisión (máximo dos párrafos).${
                     messages: [
                         {
                             role: "system",
-                            content: `Eres un extractor estricto de fecha y hora para agendamiento de citas médicas en la zona horaria America/Bogota (UTC-05:00).
-Fecha y hora de referencia actual en Bogotá (Colombia): ${ref.fecha} ${ref.hora}.
-Hoy es ${ref.fecha}. Mañana es ${desplazarDiasBogota(ref.fecha, 1)}.
-Extrae o calcula la fecha y hora a la que el usuario quiere reprogramar o agendar su cita médica.
-Responde ÚNICAMENTE un JSON válido con las claves "fecha" (formato "AAAA-MM-DD") y "hora" (formato "HH:MM:SS" en 24 horas).
+                            content: `Eres un extractor estricto de fecha y hora para agendamiento de citas mÃ©dicas en la zona horaria America/Bogota (UTC-05:00).
+Fecha y hora de referencia actual en BogotÃ¡ (Colombia): ${ref.fecha} ${ref.hora}.
+Hoy es ${ref.fecha}. MaÃ±ana es ${desplazarDiasBogota(ref.fecha, 1)}.
+Extrae o calcula la fecha y hora a la que el usuario quiere reprogramar o agendar su cita mÃ©dica.
+Responde ÃšNICAMENTE un JSON vÃ¡lido con las claves "fecha" (formato "AAAA-MM-DD") y "hora" (formato "HH:MM:SS" en 24 horas).
 Si la consulta no contiene una fecha y hora identificables, responde: {"fecha": null, "hora": null}.
 No agregues explicaciones ni markdown.`
                         },
@@ -484,38 +534,134 @@ No agregues explicaciones ni markdown.`
         };
         return { clasificar, responder, extraerFechaHora };
     } catch (error) {
-        console.error("[OmniRoute] No disponible; se usará el clasificador local:", error.message);
+        console.error("[OmniRoute] No disponible; se usarÃ¡ el clasificador local:", error.message);
+        return null;
+    }
+}
+async function crearClasificadorGemini() {
+    if (!process.env.GEMINI_API_KEY) return null;
+    try {
+        const { GoogleGenAI } = require("@google/genai");
+        const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+        const modelo = process.env.GEMINI_MODEL || "gemini-2.5-flash-lite";
+        debugLog(`[Gemini] Habilitada con modelo ${modelo}`);
+
+        const clasificar = async (consulta) => {
+            try {
+                debugLog(`[Gemini] Clasificando: "${consulta}"`);
+                const response = await ai.models.generateContent({
+                    model: modelo,
+                    contents: `Clasifica este mensaje de un paciente. Responde solo JSON vÃ¡lido con las claves intencion y sintomas_detalles. intencion debe ser CONFIRMAR, CANCELAR, REPROGRAMAR, SINTOMAS u OTRO.\nREPROGRAMAR incluye: reprogramar, reagendar, cambiar fecha, cambiar hora, mover cita, posponer, aplazar y pasar la cita.\nCANCELAR incluye: cancelar, anular, eliminar cita, no podrÃ© asistir y no voy a ir.\nCONFIRMAR incluye: confirmar, asistirÃ©, allÃ­ estarÃ© y confirmo.\nSINTOMAS o PRECONSULTA incluye: sÃ­ntomas de preconsulta, dolor, fiebre, malestar, tos, diarrea, etc.\nMensaje: "${consulta}"`,
+                    config: {
+                        systemInstruction: "Eres un clasificador estricto. No diagnostiques, no recomiendes medicamentos y no escribas markdown."
+                    }
+                });
+                const texto = typeof response.text === "function" ? response.text() : response.text;
+                const resultado = JSON.parse(String(texto).replace(/```json|```/gi, "").trim());
+                const clasificacion = normalizarClasificacion(resultado);
+                if (!clasificacion) throw new Error("Gemini devolviÃ³ una clasificaciÃ³n invÃ¡lida");
+                debugLog(`[Gemini] ClasificaciÃ³n: ${clasificacion.intencion}`);
+                return clasificacion;
+            } catch (error) {
+                console.error(`[Gemini] Error clasificando: ${error.message}`);
+                throw error;
+            }
+        };
+
+        const responder = async (consulta, citasActivas = []) => {
+            if (!esSolicitudPermitida(consulta)) return mensajeRechazoEstandar;
+            const infoCitas = citasActivas && citasActivas.length > 0
+                ? `\n\n[CITAS ACTIVAS]:\n` + citasActivas.map(c => `- Cita ID ${c.cita_id}: ${formatoCita(c)} (${c.estado})`).join('\n')
+                : `\n\n[CITAS ACTIVAS]: El paciente no tiene citas activas actualmente.`;
+
+            const response = await ai.models.generateContent({
+                model: modelo,
+                contents: consulta,
+                config: {
+                    systemInstruction: `Eres el asistente operativo y de gestiÃ³n clÃ­nica exclusivo para CliniCita. Te limitas a agendamiento, horarios, ubicaciones y admisiÃ³n bÃ¡sica. Prohibido diagnosticar, formular recetas o simular que modificaste la BD de citas.${infoCitas}`
+                }
+            });
+            const texto = typeof response.text === "function" ? response.text() : response.text;
+            return String(texto);
+        };
+
+        const extraerFechaHora = async (consulta) => {
+            try {
+                const ref = obtenerFechaHoraActualBogota();
+                const response = await ai.models.generateContent({
+                    model: modelo,
+                    contents: consulta,
+                    config: {
+                        systemInstruction: `Extractor de fecha/hora para citas (America/Bogota). Hoy: ${ref.fecha} ${ref.hora}. Responde solo JSON: {"fecha":"AAAA-MM-DD","hora":"HH:MM:SS"} o {"fecha":null,"hora":null}.`
+                    }
+                });
+                const raw = String(typeof response.text === "function" ? response.text() : response.text).replace(/```json|```/gi, "").trim();
+                const parseado = JSON.parse(raw);
+                if (parseado && parseado.fecha && parseado.hora) {
+                    const normHora = normalizarHora(parseado.hora);
+                    if (normHora && /^\d{4}-\d{2}-\d{2}$/.test(parseado.fecha)) {
+                        return { fecha: parseado.fecha, hora: normHora };
+                    }
+                }
+                return null;
+            } catch (error) {
+                return null;
+            }
+        };
+
+        return { clasificar, responder, extraerFechaHora };
+    } catch (error) {
+        console.error("[Gemini] No disponible; se intentarÃ¡ OmniRoute o clasificador local:", error.message);
         return null;
     }
 }
 
+async function crearClasificador() {
+    if (process.env.GEMINI_API_KEY) {
+        const gemini = await crearClasificadorGemini();
+        if (gemini) return gemini;
+    }
+    if (process.env.OMNIROUTE_API_KEY) {
+        const omni = await crearClasificadorOmniRoute();
+        if (omni) return omni;
+    }
+    console.warn("[Clasificador IA] Deshabilitado: sin GEMINI_API_KEY ni OMNIROUTE_API_KEY");
+    return null;
+}
+
+
 function limpiarBloqueosSession(authDir) {
     try {
         if (!fs.existsSync(authDir)) return;
-        const singletonLock = path.join(authDir, "SingletonLock");
-        if (fs.existsSync(singletonLock)) {
-            fs.unlinkSync(singletonLock);
-            console.log("[WhatsApp] Bloqueo SingletonLock eliminado de la sesión anterior.");
-        }
         const limpiarLocksRecursivo = (dir) => {
-            const entries = fs.readdirSync(dir, { withFileTypes: true });
+            let entries;
+            try {
+                entries = fs.readdirSync(dir, { withFileTypes: true });
+            } catch {
+                return;
+            }
             for (const entry of entries) {
                 const fullPath = path.join(dir, entry.name);
                 if (entry.isDirectory()) {
                     limpiarLocksRecursivo(fullPath);
-                } else if (entry.name === "LOCK" || entry.name.endsWith(".lock")) {
+                } else if (
+                    entry.name.startsWith("Singleton") ||
+                    entry.name === "LOCK" ||
+                    entry.name.endsWith(".lock") ||
+                    entry.name === "DevToolsActivePort"
+                ) {
                     try {
                         fs.unlinkSync(fullPath);
                         debugLog(`[WhatsApp] Archivo de bloqueo eliminado: ${fullPath}`);
                     } catch (e) {
-                        // Ignorar si está en uso
+                        // Ignorar si estÃ¡ en uso
                     }
                 }
             }
         };
         limpiarLocksRecursivo(authDir);
     } catch (error) {
-        debugLog(`[WhatsApp] No se pudieron limpiar algunos bloqueos de sesión: ${error.message}`);
+        debugLog(`[WhatsApp] No se pudieron limpiar algunos bloqueos de sesiÃ³n: ${error.message}`);
     }
 }
 
@@ -540,9 +686,25 @@ async function iniciarWhatsApp({ query, db = conexion }) {
         ? await crearClasificador()
         : null;
     let chromePath = process.env.PUPPETEER_EXECUTABLE_PATH;
-    if (!chromePath) {
+    if (!chromePath || !fs.existsSync(chromePath)) {
+        const commonPaths = [
+            "/usr/bin/chromium",
+            "/usr/bin/chromium-browser",
+            "/usr/bin/google-chrome"
+        ];
+        for (const p of commonPaths) {
+            if (fs.existsSync(p)) {
+                chromePath = p;
+                break;
+            }
+        }
+    }
+    if (!chromePath || !fs.existsSync(chromePath)) {
         try {
-            chromePath = require("puppeteer").executablePath();
+            const pupExecutable = require("puppeteer").executablePath();
+            if (pupExecutable && fs.existsSync(pupExecutable)) {
+                chromePath = pupExecutable;
+            }
         } catch (error) {
             debugLog(`[WhatsApp] No se pudo obtener Chromium de Puppeteer: ${error.message}`);
         }
@@ -551,24 +713,42 @@ async function iniciarWhatsApp({ query, db = conexion }) {
     const tiempoEspera = Math.max(30, Number(process.env.WHATSAPP_INIT_TIMEOUT_SECONDS) || 45) * 1000;
     let cronIniciado = false;
 
-    const sessionDir = path.join(__dirname, "..", ".wwebjs_auth", "session-clinicita");
-    limpiarBloqueosSession(sessionDir);
+    const sessionDataPath = path.resolve(process.env.WWEBJS_DATA_PATH || path.join(__dirname, "..", ".wwebjs_auth"));
+    const sessionDir = path.join(sessionDataPath, "session-clinicita");
+    limpiarBloqueosSession(sessionDataPath);
+    limpiarBloqueosSession(path.resolve("./.wwebjs_auth"));
+
+    const localCacheDir = path.join(__dirname, "..", ".wwebjs_cache");
+    const hasLocalVersion = fs.existsSync(path.join(localCacheDir, "2.3000.1052682108.html"));
+    const webVersionCacheConfig = hasLocalVersion
+        ? {
+            type: "local",
+            path: localCacheDir
+        }
+        : {
+            type: "remote",
+            remotePath: "https://raw.githubusercontent.com/wppconnect-team/wa-version/main/html/{version}.html",
+            strict: false
+        };
+    const webVersion = hasLocalVersion ? "2.3000.1052682108" : "2.3000.1052669929-alpha";
 
     for (let intentoActual = 1; intentoActual <= intentos; intentoActual += 1) {
         let client;
         try {
             console.log(`[WhatsApp] Inicializando cliente (intento ${intentoActual}/${intentos})...`);
             client = new Client({
-                authStrategy: new LocalAuth({ clientId: "clinicita" }),
+                authStrategy: new LocalAuth({ clientId: "clinicita", dataPath: sessionDataPath }),
+                webVersionCache: webVersionCacheConfig,
+                webVersion: webVersion,
                 puppeteer: {
                     ...(chromePath && fs.existsSync(chromePath) ? { executablePath: chromePath } : {}),
                     headless: true,
                     args: [
+                        "--no-sandbox",
+                        "--disable-setuid-sandbox",
                         "--disable-dev-shm-usage",
                         "--no-first-run",
                         "--no-default-browser-check",
-                        "--no-sandbox",
-                        "--disable-setuid-sandbox",
                         "--disable-gpu",
                         "--disable-accelerated-2d-canvas",
                         "--disable-infobars",
@@ -592,7 +772,7 @@ async function iniciarWhatsApp({ query, db = conexion }) {
             let temporizadorListo;
             const listoPromise = new Promise((resolve, reject) => {
                 temporizadorListo = setTimeout(() => {
-                    reject(new Error(`WhatsApp no llegó a ready después de ${tiempoEspera / 1000} segundos (timeout de conexión)`));
+                    reject(new Error(`WhatsApp no llegÃ³ a ready despuÃ©s de ${tiempoEspera / 1000} segundos (timeout de conexiÃ³n)`));
                 }, tiempoEspera);
                 client.once("ready", () => {
                     listo = true;
@@ -601,17 +781,17 @@ async function iniciarWhatsApp({ query, db = conexion }) {
                 });
                 client.once("auth_failure", (mensaje) => {
                     clearTimeout(temporizadorListo);
-                    reject(new Error(`Falló la autenticación de WhatsApp: ${mensaje}`));
+                    reject(new Error(`FallÃ³ la autenticaciÃ³n de WhatsApp: ${mensaje}`));
                 });
                 client.once("disconnected", (razon) => {
                     clearTimeout(temporizadorListo);
-                    reject(new Error(`WhatsApp se desconectó durante el inicio: ${razon}`));
+                    reject(new Error(`WhatsApp se desconectÃ³ durante el inicio: ${razon}`));
                 });
             });
 
             client.on("qr", (qr) => {
                 console.log("\n=== QR DE WHATSAPP ===");
-                console.log("Escanéalo desde WhatsApp > Dispositivos vinculados:");
+                console.log("EscanÃ©alo desde WhatsApp > Dispositivos vinculados:");
                 qrcode.generate(qr, { small: true }, (codigo) => console.log(codigo));
                 console.log("=== FIN QR DE WHATSAPP ===\n");
             });
@@ -627,7 +807,7 @@ async function iniciarWhatsApp({ query, db = conexion }) {
                 console.log("[WhatsApp] Bot de WhatsApp listo y operando.");
                 cron.schedule("* * * * *", () => enviarRecordatorios({ client, query }).catch((error) => console.error("Error en recordatorios:", error.message)));
             });
-            client.on("auth_failure", (mensaje) => console.error("[WhatsApp] Falló la autenticación:", mensaje));
+            client.on("auth_failure", (mensaje) => console.error("[WhatsApp] FallÃ³ la autenticaciÃ³n:", mensaje));
             client.on("change_state", (estado) => console.log(`[WhatsApp] Estado cambiado: ${estado}`));
             client.on("disconnected", (razon) => console.warn("[WhatsApp] Desconectado:", razon));
             client.on("error", (error) => console.error("[WhatsApp] Error interno:", error.message));
@@ -638,20 +818,28 @@ async function iniciarWhatsApp({ query, db = conexion }) {
                 const consulta = msg.body.trim();
                 debugLog(`Mensaje recibido de: ${msg.from} Contenido: ${msg.body}`);
                 try {
-                    // La vinculación explícita es el único flujo permitido antes de autenticar al remitente.
-                    if (!/^vincular\b/i.test(consulta)) {
-                        const lid = String(msg.from).endsWith("@lid") ? msg.from : null;
-                        const telefono = await obtenerTelefonoEntrante(client, msg);
+                    const lid = String(msg.from).endsWith("@lid") ? msg.from : null;
+                    const telefono = await obtenerTelefonoEntrante(client, msg);
+
+                    // En modo estricto el filtro debe ejecutarse antes de sesiones, menús o IA.
+                    if (ONLY_REMINDER_RECIPIENTS) {
+                        const autorizado = await obtenerCitaAutorizada(query, telefono, lid);
+                        if (!autorizado) {
+                            debugLog(`[FILTER] Mensaje ignorado de número no autorizado: ${telefono || lid || msg.from}`);
+                            return;
+                        }
+                    } else {
                         const paciente = await buscarPacienteRemitente(query, telefono, lid);
                         if (!paciente) {
-                            await informarRemitenteNoRegistrado(query, msg, lid || msg.from);
+                            debugLog(`[FILTER] Mensaje ignorado de número no registrado: ${telefono || lid || msg.from}`);
                             return;
                         }
                     }
+
                     await procesarMensaje({ client, msg, consulta, query, db, clasificar: omniRoute?.clasificar, responder: omniRoute?.responder, extraerFechaHora: omniRoute?.extraerFechaHora });
                 } catch (error) {
                     console.error("Error procesando mensaje de WhatsApp:", error.message);
-                    await msg.reply("Lo siento, ocurrió un error interno procesando tu solicitud. Escribe 0 para volver al menú principal.").catch(() => {});
+                    await msg.reply("Lo siento, ocurriÃ³ un error interno procesando tu solicitud. Escribe 0 para volver al menÃº principal.").catch(() => {});
                 }
             });
 
@@ -663,7 +851,7 @@ async function iniciarWhatsApp({ query, db = conexion }) {
             await Promise.race([
                 initPromise,
                 listoPromise,
-                new Promise((_, reject) => setTimeout(() => reject(new Error("Timeout de inicialización")), tiempoEspera))
+                new Promise((_, reject) => setTimeout(() => reject(new Error("Timeout de inicializaciÃ³n")), tiempoEspera))
             ]);
             await listoPromise;
 
@@ -679,30 +867,30 @@ async function iniciarWhatsApp({ query, db = conexion }) {
             }
 
             if (intentoActual < intentos) {
-                console.log("[WhatsApp] Reintentando inicialización en 4 segundos...");
+                console.log("[WhatsApp] Reintentando inicializaciÃ³n en 4 segundos...");
                 await new Promise((resolve) => setTimeout(resolve, 4000));
             } else {
-                console.warn("[WhatsApp] Se agotaron los reintentos. Limpiando sesión corrupta automáticamente...");
+                console.warn("[WhatsApp] Se agotaron los reintentos. Limpiando sesiÃ³n corrupta automÃ¡ticamente...");
                 try {
                     if (fs.existsSync(sessionDir)) {
                         fs.rmSync(sessionDir, { recursive: true, force: true });
-                        console.log("[WhatsApp] Carpeta .wwebjs_auth/session-clinicita eliminada por corrupción/timeout persistente.");
+                        console.log("[WhatsApp] Carpeta .wwebjs_auth/session-clinicita eliminada por corrupciÃ³n/timeout persistente.");
                     }
                 } catch (rmErr) {
-                    console.error(`[WhatsApp] No se pudo limpiar la sesión automáticamente: ${rmErr.message}`);
+                    console.error(`[WhatsApp] No se pudo limpiar la sesiÃ³n automÃ¡ticamente: ${rmErr.message}`);
                 }
             }
         }
     }
 
-    console.error("[WhatsApp] Quedó desactivado después de agotar los reintentos y la limpieza automática.");
+    console.error("[WhatsApp] QuedÃ³ desactivado despuÃ©s de agotar los reintentos y la limpieza automÃ¡tica.");
     return null;
 }
 
 async function obtenerCitasActivas(query, telefonoObj) {
     const telefono = telefonoObj?.telefono || telefonoObj;
     const lid = telefonoObj?.lid;
-    const numero = limpiarTelefono(telefono);
+    const numero = normalizarTelefono(telefono);
     if (!numero && !lid) return [];
 
     try {
@@ -722,11 +910,7 @@ async function obtenerCitasActivas(query, telefonoObj) {
             if (citasPorLid.length) return citasPorLid;
         }
         if (!numero) return [];
-        const ultimosDigitos = numero.slice(-10);
-        return filas.filter((fila) => {
-            const telFila = limpiarTelefono(fila.telefono_whatsapp);
-            return telFila.slice(-10) === ultimosDigitos || telFila === numero;
-        });
+        return filas.filter((fila) => telefonosCoinciden(fila.telefono_whatsapp, numero));
     } catch (error) {
         console.error("[WhatsApp] Error obteniendo citas activas:", error.message);
         return [];
@@ -762,9 +946,9 @@ async function asegurarRecordatorio(query, citaId) {
 
 async function vincularLid(query, lid, consulta, telefono) {
     // Formato aceptado:
-    //   "Vincular <documento>"              → valida documento + teléfono entrante
-    //   "Vincular <documento> <ultimos4>"   → valida documento + últimos 4 dígitos
-    // El path de solo 4 dígitos fue eliminado por riesgo de suplantación de identidad.
+    //   "Vincular <documento>"              â†’ valida documento + telÃ©fono entrante
+    //   "Vincular <documento> <ultimos4>"   â†’ valida documento + Ãºltimos 4 dÃ­gitos
+    // El path de solo 4 dÃ­gitos fue eliminado por riesgo de suplantaciÃ³n de identidad.
     const coincidenciaConPin = consulta.match(/^vincular\s+(\d{5,20})\s+(\d{4})$/i);
     const coincidenciaGenerica = consulta.match(/^vincular\s+(\d{5,20})$/i);
 
@@ -790,12 +974,12 @@ async function vincularLid(query, lid, consulta, telefono) {
     const telPacienteRegistrado = limpiarTelefono(paciente.telefono_whatsapp);
 
     if (ultimosCuatroPin) {
-        // Modo "documento + pin": validar que los últimos 4 dígitos del teléfono registrado coincidan
+        // Modo "documento + pin": validar que los Ãºltimos 4 dÃ­gitos del telÃ©fono registrado coincidan
         if (telPacienteRegistrado.slice(-4) !== ultimosCuatroPin) {
             return "invalido";
         }
     } else {
-        // Modo "solo documento": validar que el número entrante coincida con el registrado
+        // Modo "solo documento": validar que el nÃºmero entrante coincida con el registrado
         const telEntrante = limpiarTelefono(telefono);
         if (!telEntrante || telPacienteRegistrado !== telEntrante) {
             return "invalido";
@@ -815,7 +999,7 @@ function identificarCitaEnTexto(citas, texto) {
 
     const textoLimpio = String(texto || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 
-    // 1. Coincidencia por ID de cita explícito (ej: "cita 15", "id 15", "#15")
+    // 1. Coincidencia por ID de cita explÃ­cito (ej: "cita 15", "id 15", "#15")
     const matchId = textoLimpio.match(/(?:cita|id|#)\s*[:#]?\s*(\d+)/i);
     if (matchId) {
         const idBuscado = Number.parseInt(matchId[1], 10);
@@ -823,7 +1007,7 @@ function identificarCitaEnTexto(citas, texto) {
         if (encontradaPorId) return encontradaPorId;
     }
 
-    // 2. Coincidencia por índice numérico u ordinal (ej: "la primera", "opción 1", "cita 1")
+    // 2. Coincidencia por Ã­ndice numÃ©rico u ordinal (ej: "la primera", "opciÃ³n 1", "cita 1")
     const ordinales = { primera: 1, primero: 1, segunda: 2, segundo: 2, tercera: 3, tercero: 3, cuarta: 4, cuarto: 4 };
     for (const [palabra, idx] of Object.entries(ordinales)) {
         if (new RegExp(`\\b${palabra}\\b`, "i").test(textoLimpio) && citas[idx - 1]) {
@@ -928,9 +1112,24 @@ function extraerFechaLocal(texto) {
 
     const ref = obtenerFechaHoraActualBogota();
     if (/\bdentro\s+de\s+24\s+horas\b/i.test(textoLimpio)) return desplazarDiasBogota(ref.fecha, 1);
-    if (/\bpasado\s+mañana\b/i.test(textoLimpio)) return desplazarDiasBogota(ref.fecha, 2);
-    if (/\bmañana\b/i.test(textoLimpio)) return desplazarDiasBogota(ref.fecha, 1);
+    if (/\bpasado\s+maÃ±ana\b/i.test(textoLimpio)) return desplazarDiasBogota(ref.fecha, 2);
+    if (/\bmaÃ±ana\b/i.test(textoLimpio)) return desplazarDiasBogota(ref.fecha, 1);
     if (/\bhoy\b/i.test(textoLimpio)) return ref.fecha;
+
+    const diaMatch = textoLimpio.match(/\b(?:el\s+)?(?:proximo\s+|prÃ³ximo\s+|este\s+)?(lunes|martes|mi[eÃ©]rcoles|jueves|viernes|s[aÃ¡]bado|domingo)\b/i);
+    if (diaMatch) {
+        const rawNombre = diaMatch[1].toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+        const diasMapa = { domingo: 0, lunes: 1, martes: 2, miercoles: 3, jueves: 4, viernes: 5, sabado: 6 };
+        const targetDia = diasMapa[rawNombre];
+        if (targetDia !== undefined) {
+            const [y, m, d] = ref.fecha.split("-").map(Number);
+            const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+            const diaHoy = dt.getUTCDay();
+            let diff = targetDia - diaHoy;
+            if (diff <= 0) diff += 7;
+            return desplazarDiasBogota(ref.fecha, diff);
+        }
+    }
     return null;
 }
 
@@ -969,12 +1168,12 @@ async function ejecutarReprogramacionCita({ query, client, msg, chatKey, cita, f
     const fechaHoraDeseada = new Date(`${fechaStr}T${horaNorm}${CLINIC_UTC_OFFSET}`);
 
     if (Number.isNaN(fechaHoraDeseada.getTime())) {
-        await msg.reply("La fecha u hora ingresada no es válida. Por favor indícala en formato AAAA-MM-DD HH:MM (por ejemplo: 2026-11-17 9:30 o mañana a las 9:30 am) o escribe 0 para volver al menú.");
+        await msg.reply("La fecha u hora ingresada no es vÃ¡lida. Por favor indÃ­cala en formato AAAA-MM-DD HH:MM (por ejemplo: 2026-11-17 9:30 o maÃ±ana a las 9:30 am) o escribe 0 para volver al menÃº.");
         return false;
     }
 
     if (fechaHoraDeseada <= new Date()) {
-        await msg.reply("La fecha y hora ingresadas ya pasaron. Por favor indica una fecha y hora futura (por ejemplo: 2026-11-17 09:30) o escribe 0 para volver al menú.");
+        await msg.reply("La fecha y hora ingresadas ya pasaron. Por favor indica una fecha y hora futura (por ejemplo: 2026-11-17 09:30) o escribe 0 para volver al menÃº.");
         return false;
     }
 
@@ -996,8 +1195,8 @@ async function ejecutarReprogramacionCita({ query, client, msg, chatKey, cita, f
     );
 
     if (resReprog.affectedRows > 0) {
-        await reasignarCupoListaEspera(conexion, cita, client).catch(err => console.error("[ListaEspera] Error en reasignación:", err.message));
-        await msg.reply(`¡Cita reprogramada exitosamente para el ${fechaStr} a las ${horaNorm}!`);
+        await reasignarCupoListaEspera(conexion, cita, client).catch(err => console.error("[ListaEspera] Error en reasignaciÃ³n:", err.message));
+        await msg.reply(`Â¡Cita reprogramada exitosamente para el ${fechaStr} a las ${horaNorm}!`);
         await guardarConversacion(query, chatKey, { paso: "menu_principal" });
         await mostrarMenuPrincipal(msg);
         return true;
@@ -1010,7 +1209,7 @@ async function ejecutarReprogramacionCita({ query, client, msg, chatKey, cita, f
 }
 
 async function operarConfirmacion({ query, telefono, lid, chatKey, consulta, msg }) {
-    const telRemitenteLimpio = limpiarTelefonoParaValidacion(telefono);
+    const telRemitenteLimpio = normalizarTelefono(telefono);
     const autorizacion = telRemitenteLimpio ? await leerSesion(query, telRemitenteLimpio, "autorizacion") : null;
     const autorizadoPorRecordatorio = Boolean(autorizacion && Date.now() - Number(autorizacion.timestamp) <= VENTANA_VALIDACION_REMINDER_MS);
 
@@ -1019,7 +1218,7 @@ async function operarConfirmacion({ query, telefono, lid, chatKey, consulta, msg
 
     if (!cita) {
         if (!citasActivas.length) {
-            await msg.reply("No encontramos ninguna cita activa para confirmar. Escribe 0 para ver el menú principal.");
+            await msg.reply("No encontramos ninguna cita activa para confirmar. Escribe 0 para ver el menÃº principal.");
             await guardarConversacion(query, chatKey, { paso: "menu_principal" });
             await mostrarMenuPrincipal(msg);
             return;
@@ -1031,7 +1230,7 @@ async function operarConfirmacion({ query, telefono, lid, chatKey, consulta, msg
             if (!cita) {
                 await guardarConversacion(query, chatKey, { paso: "ia_seleccion_accion", accion: "CONFIRMAR", citasActivas, telefono, lid });
                 const textoCitas = citasActivas.map((c, i) => `${i + 1}. ${formatoCita(c)}`).join("\n");
-                await msg.reply(`Tienes varias citas activas. ¿Cuál de ellas deseas confirmar?\n${textoCitas}\n\nResponde con el número de la cita (o 0 para regresar al menú principal).`);
+                await msg.reply(`Tienes varias citas activas. Â¿CuÃ¡l de ellas deseas confirmar?\n${textoCitas}\n\nResponde con el nÃºmero de la cita (o 0 para regresar al menÃº principal).`);
                 return;
             }
         }
@@ -1041,7 +1240,7 @@ async function operarConfirmacion({ query, telefono, lid, chatKey, consulta, msg
     await query("UPDATE recordatorios SET respuesta_paciente = 1, estado_entrega = 'Entregado' WHERE cita_id = ?", [cita.cita_id]);
 
     if (res.affectedRows > 0) {
-        await msg.reply(`¡Cita del ${formatoCita(cita)} confirmada exitosamente en el sistema! Gracias por usar CliniCita.`);
+        await msg.reply(`Â¡Cita del ${formatoCita(cita)} confirmada exitosamente en el sistema! Gracias por usar CliniCita.`);
     } else {
         await msg.reply("La cita no se pudo confirmar o ya no se encuentra en estado pendiente.");
     }
@@ -1050,7 +1249,7 @@ async function operarConfirmacion({ query, telefono, lid, chatKey, consulta, msg
 }
 
 async function operarCancelacion({ query, telefono, lid, chatKey, consulta, msg, client }) {
-    const telRemitenteLimpio = limpiarTelefonoParaValidacion(telefono);
+    const telRemitenteLimpio = normalizarTelefono(telefono);
     const autorizacion = telRemitenteLimpio ? await leerSesion(query, telRemitenteLimpio, "autorizacion") : null;
     const autorizadoPorRecordatorio = Boolean(autorizacion && Date.now() - Number(autorizacion.timestamp) <= VENTANA_VALIDACION_REMINDER_MS);
 
@@ -1059,7 +1258,7 @@ async function operarCancelacion({ query, telefono, lid, chatKey, consulta, msg,
 
     if (!cita) {
         if (!citasActivas.length) {
-            await msg.reply("No encontramos ninguna cita activa para cancelar. Escribe 0 para ver el menú principal.");
+            await msg.reply("No encontramos ninguna cita activa para cancelar. Escribe 0 para ver el menÃº principal.");
             await guardarConversacion(query, chatKey, { paso: "menu_principal" });
             await mostrarMenuPrincipal(msg);
             return;
@@ -1071,7 +1270,7 @@ async function operarCancelacion({ query, telefono, lid, chatKey, consulta, msg,
             if (!cita) {
                 await guardarConversacion(query, chatKey, { paso: "ia_seleccion_accion", accion: "CANCELAR", citasActivas, telefono, lid });
                 const textoCitas = citasActivas.map((c, i) => `${i + 1}. ${formatoCita(c)}`).join("\n");
-                await msg.reply(`Tienes varias citas activas. ¿Cuál de ellas deseas cancelar?\n${textoCitas}\n\nResponde con el número de la cita (o 0 para regresar al menú principal).`);
+                await msg.reply(`Tienes varias citas activas. Â¿CuÃ¡l de ellas deseas cancelar?\n${textoCitas}\n\nResponde con el nÃºmero de la cita (o 0 para regresar al menÃº principal).`);
                 return;
             }
         }
@@ -1081,7 +1280,7 @@ async function operarCancelacion({ query, telefono, lid, chatKey, consulta, msg,
     await query("UPDATE recordatorios SET respuesta_paciente = 0, estado_entrega = 'Entregado' WHERE cita_id = ?", [cita.cita_id]);
 
     if (res.affectedRows > 0) {
-        await reasignarCupoListaEspera(conexion, cita, client).catch(err => console.error("[ListaEspera] Error en reasignación:", err.message));
+        await reasignarCupoListaEspera(conexion, cita, client).catch(err => console.error("[ListaEspera] Error en reasignaciÃ³n:", err.message));
         await msg.reply(`Hola ${cita.paciente || "paciente"}, tu cita del ${formatoCita(cita)} ha sido cancelada correctamente en el sistema.`);
     } else {
         await msg.reply("La cita no se pudo cancelar o ya se encuentra cancelada.");
@@ -1093,7 +1292,7 @@ async function operarCancelacion({ query, telefono, lid, chatKey, consulta, msg,
 async function operarReprogramacion({ query, telefono, lid, chatKey, consulta, msg, client, extraerFechaHora }) {
     const citasActivas = await obtenerCitasActivas(query, { telefono, lid });
     if (!citasActivas.length) {
-        await msg.reply("No encontramos ninguna cita activa para reprogramar. Escribe 0 para ver el menú principal.");
+        await msg.reply("No encontramos ninguna cita activa para reprogramar. Escribe 0 para ver el menÃº principal.");
         await guardarConversacion(query, chatKey, { paso: "menu_principal" });
         await mostrarMenuPrincipal(msg);
         return;
@@ -1115,7 +1314,7 @@ async function operarReprogramacion({ query, telefono, lid, chatKey, consulta, m
                 lid
             });
             const textoCitas = citasActivas.map((c, i) => `${i + 1}. ${formatoCita(c)}`).join("\n");
-            await msg.reply(`Tienes varias citas activas. ¿Cuál de ellas deseas reprogramar?\n${textoCitas}\n\nResponde con el número de la cita (o 0 para regresar al menú principal).`);
+            await msg.reply(`Tienes varias citas activas. Â¿CuÃ¡l de ellas deseas reprogramar?\n${textoCitas}\n\nResponde con el nÃºmero de la cita (o 0 para regresar al menÃº principal).`);
             return;
         }
     }
@@ -1146,7 +1345,7 @@ async function operarReprogramacion({ query, telefono, lid, chatKey, consulta, m
             telefono,
             lid
         });
-        await msg.reply(`Has seleccionado reprogramar tu cita de ${cita.especialidad}. ¿A qué hora exacta deseas agendarla? (Ejemplo: ${fechaSolicitada} 15:00)`);
+        await msg.reply(`Has seleccionado reprogramar tu cita de ${cita.especialidad}. Â¿A quÃ© hora exacta deseas agendarla? (Ejemplo: ${fechaSolicitada} 15:00)`);
         return;
     }
 
@@ -1158,18 +1357,18 @@ async function operarReprogramacion({ query, telefono, lid, chatKey, consulta, m
         telefono,
         lid
     });
-    await msg.reply(`Has seleccionado reprogramar tu cita del ${formatoCita(cita)}.\n\nPor favor, responde con la nueva fecha y hora deseada (ejemplo: 2026-11-17 9:30 o mañana a las 9:30 am), o escribe 0 para cancelar.`);
+    await msg.reply(`Has seleccionado reprogramar tu cita del ${formatoCita(cita)}.\n\nPor favor, responde con la nueva fecha y hora deseada (ejemplo: 2026-11-17 9:30 o maÃ±ana a las 9:30 am), o escribe 0 para cancelar.`);
 }
 
 async function operarSintomas({ query, telefono, lid, chatKey, consulta, msg }) {
-    const pideMedicamento = /receta\s+m[ée]dica|receta|prescripci[óo]n|medicamento|pastilla|dosis|f[áa]rmaco|recomendar\s+pastillas|recetar|qu[ée]\s+(?:puedo|debo|me)\s+tomo?\b/i.test(consulta);
+    const pideMedicamento = /receta\s+m[Ã©e]dica|receta|prescripci[Ã³o]n|medicamento|pastilla|dosis|f[Ã¡a]rmaco|recomendar\s+pastillas|recetar|qu[Ã©e]\s+(?:puedo|debo|me)\s+tomo?\b/i.test(consulta);
     const citasActivas = await obtenerCitasActivas(query, { telefono, lid });
 
     if (!citasActivas.length) {
         if (pideMedicamento) {
-            await msg.reply("Como asistente administrativo de CliniCita tengo estrictamente prohibido formular prescripciones o recomendar medicamentos. Si presentas una urgencia médica, acude de inmediato al centro de atención más cercano. Escribe 0 para volver al menú principal.");
+            await msg.reply("Como asistente administrativo de CliniCita tengo estrictamente prohibido formular prescripciones o recomendar medicamentos. Si presentas una urgencia mÃ©dica, acude de inmediato al centro de atenciÃ³n mÃ¡s cercano. Escribe 0 para volver al menÃº principal.");
         } else {
-            await msg.reply("Entiendo que presentas estas molestias. Como asistente virtual no puedo emitir diagnósticos médicos ni recomendar medicamentos. Actualmente no tienes citas médicas activas en CliniCita. Te sugerimos agendar una cita o acudir a urgencias si se trata de una emergencia. Escribe 0 para ver el menú principal.");
+            await msg.reply("Entiendo que presentas estas molestias. Como asistente virtual no puedo emitir diagnÃ³sticos mÃ©dicos ni recomendar medicamentos. Actualmente no tienes citas mÃ©dicas activas en CliniCita. Te sugerimos agendar una cita o acudir a urgencias si se trata de una emergencia. Escribe 0 para ver el menÃº principal.");
         }
         await guardarConversacion(query, chatKey, { paso: "menu_principal" });
         await mostrarMenuPrincipal(msg);
@@ -1188,9 +1387,9 @@ async function operarSintomas({ query, telefono, lid, chatKey, consulta, msg }) 
             lid
         });
         const prefijo = pideMedicamento
-            ? "Como asistente virtual de CliniCita no puedo emitir diagnósticos ni formular recetas médicas.\n\n"
-            : "Entiendo que presentas molestias. Como asistente virtual no puedo dar diagnósticos ni sugerir medicamentos.\n\n";
-        await msg.reply(`${prefijo}Tienes una cita de ${cita.especialidad} para el ${formatoCita(cita)}.\n\n¿Deseas registrar estos síntomas ('${consulta}') en tu ficha de preconsulta para que tu médico los revise antes de la consulta?\n1. Sí, registrar en preconsulta\n2. No, gracias`);
+            ? "Como asistente virtual de CliniCita no puedo emitir diagnÃ³sticos ni formular recetas mÃ©dicas.\n\n"
+            : "Entiendo que presentas molestias. Como asistente virtual no puedo dar diagnÃ³sticos ni sugerir medicamentos.\n\n";
+        await msg.reply(`${prefijo}Tienes una cita de ${cita.especialidad} para el ${formatoCita(cita)}.\n\nÂ¿Deseas registrar estos sÃ­ntomas ('${consulta}') en tu ficha de preconsulta para que tu mÃ©dico los revise antes de la consulta?\n1. SÃ­, registrar en preconsulta\n2. No, gracias`);
         return;
     }
 
@@ -1203,7 +1402,7 @@ async function operarSintomas({ query, telefono, lid, chatKey, consulta, msg }) 
         lid
     });
     const textoCitas = citasActivas.map((c, i) => `${i + 1}. ${formatoCita(c)}`).join("\n");
-    await msg.reply(`Entiendo que presentas molestias. Como asistente virtual no puedo recetar medicamentos ni diagnosticar.\n\nTienes varias citas activas. ¿Para cuál de ellas deseas registrar estos síntomas en tu ficha de preconsulta?\n${textoCitas}\n\nResponde con el número de la cita (o 0 para regresar).`);
+    await msg.reply(`Entiendo que presentas molestias. Como asistente virtual no puedo recetar medicamentos ni diagnosticar.\n\nTienes varias citas activas. Â¿Para cuÃ¡l de ellas deseas registrar estos sÃ­ntomas en tu ficha de preconsulta?\n${textoCitas}\n\nResponde con el nÃºmero de la cita (o 0 para regresar).`);
 }
 
 async function ejecutarAccionOperativaOIA({
@@ -1242,28 +1441,28 @@ async function ejecutarAccionOperativaOIA({
         return;
     }
 
-    // Intención OTRO: responder consultas generales con OmniRoute
+    // IntenciÃ³n OTRO: responder consultas generales con OmniRoute
     if (responder) {
         const citasActivas = await obtenerCitasActivas(query, { telefono, lid });
         const respuesta = await responder(consulta, citasActivas).catch((err) => {
             console.error("[WhatsApp] Error en llamada a LLM responder:", err.message);
             return null;
         });
-        await msg.reply(respuesta || "Lo siento, en este momento no puedo procesar tu consulta. Escribe 0 para volver al menú principal.");
+        await msg.reply(respuesta || "Lo siento, en este momento no puedo procesar tu consulta. Escribe 0 para volver al menÃº principal.");
     } else {
-        await msg.reply("El Asistente de IA no está disponible en este momento. Escribe 0 para volver al menú principal.");
+        await msg.reply("El Asistente de IA no estÃ¡ disponible en este momento. Escribe 0 para volver al menÃº principal.");
     }
 }
 
 async function manejarPasoReprogramar({ consulta, contexto, query, client, msg, chatKey, clasificar, responder, extraerFechaHora }) {
     if (consulta === "0" || /^(menu|salir|cancelar|volver)$/i.test(consulta.trim())) {
         await guardarConversacion(query, chatKey, { paso: "menu_principal" });
-        await msg.reply("Reprogramación cancelada.");
+        await msg.reply("ReprogramaciÃ³n cancelada.");
         await mostrarMenuPrincipal(msg);
         return;
     }
 
-    // Defecto 3: Comprobar si el usuario cambió de opinión con otra intención explícita
+    // Defecto 3: Comprobar si el usuario cambiÃ³ de opiniÃ³n con otra intenciÃ³n explÃ­cita
     const clasificacion = await clasificarConFallback(consulta, clasificar);
     const intencion = clasificacion?.intencion;
 
@@ -1294,7 +1493,7 @@ async function manejarPasoReprogramar({ consulta, contexto, query, client, msg, 
         }
     }
 
-    // Defectos 1 y 2: Extracción flexible y mensajes de error precisos
+    // Defectos 1 y 2: ExtracciÃ³n flexible y mensajes de error precisos
     const fechaHora = await resolverFechaHoraConFallback(consulta, extraerFechaHora);
     const horaSolicitada = extraerHoraLocal(consulta);
     const fechaHoraFinal = fechaHora || (
@@ -1303,7 +1502,7 @@ async function manejarPasoReprogramar({ consulta, contexto, query, client, msg, 
             : null
     );
     if (!fechaHoraFinal || !fechaHoraFinal.fecha || !fechaHoraFinal.hora) {
-        await msg.reply("No pude identificar la fecha y hora. Por favor indícala en formato AAAA-MM-DD HH:MM (por ejemplo: 2026-11-17 9:30 o mañana a las 9:30 am) o escribe 0 para volver al menú.");
+        await msg.reply("No pude identificar la fecha y hora. Por favor indÃ­cala en formato AAAA-MM-DD HH:MM (por ejemplo: 2026-11-17 9:30 o maÃ±ana a las 9:30 am) o escribe 0 para volver al menÃº.");
         return;
     }
 
@@ -1322,7 +1521,7 @@ async function manejarPasoSeleccionAccion({ consulta, contexto, query, client, m
     const indice = Number.parseInt(consulta, 10);
     const citas = contexto.citasActivas || [];
     if (!Number.isInteger(indice) || indice < 1 || indice > citas.length) {
-        await msg.reply("Número de cita no válido. Responde con el número de la cita o 0 para regresar al menú principal.");
+        await msg.reply("NÃºmero de cita no vÃ¡lido. Responde con el nÃºmero de la cita o 0 para regresar al menÃº principal.");
         return;
     }
     const cita = citas[indice - 1];
@@ -1331,7 +1530,7 @@ async function manejarPasoSeleccionAccion({ consulta, contexto, query, client, m
         const res = await query("UPDATE citas SET estado = 'Confirmada' WHERE cita_id = ? AND estado IN ('Pendiente', 'Confirmada')", [cita.cita_id]);
         await query("UPDATE recordatorios SET respuesta_paciente = 1, estado_entrega = 'Entregado' WHERE cita_id = ?", [cita.cita_id]);
         if (res.affectedRows > 0) {
-            await msg.reply(`¡Cita del ${formatoCita(cita)} confirmada exitosamente en el sistema! Gracias por usar CliniCita.`);
+            await msg.reply(`Â¡Cita del ${formatoCita(cita)} confirmada exitosamente en el sistema! Gracias por usar CliniCita.`);
         } else {
             await msg.reply("La cita no se pudo confirmar o ya no se encuentra en estado pendiente.");
         }
@@ -1339,7 +1538,7 @@ async function manejarPasoSeleccionAccion({ consulta, contexto, query, client, m
         const res = await query("UPDATE citas SET estado = 'Cancelada' WHERE cita_id = ? AND estado IN ('Pendiente', 'Confirmada')", [cita.cita_id]);
         await query("UPDATE recordatorios SET respuesta_paciente = 0, estado_entrega = 'Entregado' WHERE cita_id = ?", [cita.cita_id]);
         if (res.affectedRows > 0) {
-            await reasignarCupoListaEspera(conexion, cita, client).catch(err => console.error("[ListaEspera] Error en reasignación:", err.message));
+            await reasignarCupoListaEspera(conexion, cita, client).catch(err => console.error("[ListaEspera] Error en reasignaciÃ³n:", err.message));
             await msg.reply(`Hola ${cita.paciente || "paciente"}, tu cita del ${formatoCita(cita)} ha sido cancelada correctamente en el sistema.`);
         } else {
             await msg.reply("La cita no se pudo cancelar o ya se encuentra cancelada.");
@@ -1358,11 +1557,11 @@ async function manejarPasoSeleccionAccion({ consulta, contexto, query, client, m
             if (exito) return;
         }
         await guardarConversacion(query, chatKey, { paso: "reprogramar_esperando_fecha", citaId: cita.cita_id, pacienteId: cita.paciente_id, citaData: cita, telefono: contexto.telefono, lid: contexto.lid });
-        await msg.reply(`Has seleccionado reprogramar tu cita del ${formatoCita(cita)}.\n\nPor favor responde con la nueva fecha y hora deseada (ejemplo: 2026-11-17 9:30 o mañana a las 9:30 am), o escribe 0 para cancelar.`);
+        await msg.reply(`Has seleccionado reprogramar tu cita del ${formatoCita(cita)}.\n\nPor favor responde con la nueva fecha y hora deseada (ejemplo: 2026-11-17 9:30 o maÃ±ana a las 9:30 am), o escribe 0 para cancelar.`);
         return;
     } else if (contexto.accion === "SINTOMAS") {
         await guardarConversacion(query, chatKey, { paso: "confirmando_sintomas", citaId: cita.cita_id, pacienteId: cita.paciente_id, citaData: cita, sintomasTemp: contexto.sintomasTemp, telefono: contexto.telefono, lid: contexto.lid });
-        await msg.reply(`¿Deseas registrar estos síntomas ('${contexto.sintomasTemp}') para tu cita de ${cita.especialidad} del ${formatoCita(cita)}?\n1. Sí, registrar en preconsulta\n2. No, gracias`);
+        await msg.reply(`Â¿Deseas registrar estos sÃ­ntomas ('${contexto.sintomasTemp}') para tu cita de ${cita.especialidad} del ${formatoCita(cita)}?\n1. SÃ­, registrar en preconsulta\n2. No, gracias`);
         return;
     }
     await guardarConversacion(query, chatKey, { paso: "menu_principal" });
@@ -1370,10 +1569,10 @@ async function manejarPasoSeleccionAccion({ consulta, contexto, query, client, m
 }
 
 async function mostrarMenuPrincipal(msg) {
-    await msg.reply(`Hola, bienvenido al asistente de CliniCita. Por favor, responde con el número de la opción que deseas realizar:
+    await msg.reply(`Hola, bienvenido al asistente de CliniCita. Por favor, responde con el nÃºmero de la opciÃ³n que deseas realizar:
 
 1. Ver mis citas / Confirmar / Cancelar
-2. Registrar síntomas para mi cita
+2. Registrar sÃ­ntomas para mi cita
 3. Hablar con nuestro Asistente de IA (consultas generales)
 4. Salir`);
 }
@@ -1393,37 +1592,36 @@ async function procesarMensaje({ client, msg, consulta, query, db = conexion, cl
         }
     }
 
-    // Allow processing all messages; reminder validation is handled later where needed.
-
+    // El evento message ya filtró al remitente antes de llegar aquí.
     if (/^vincular\b/i.test(consulta)) {
         const vinculacion = await vincularLid(query, lid || msg.from, consulta, telefono);
         if (vinculacion && vinculacion !== "invalido") {
-            await msg.reply(`¡Cuenta vinculada exitosamente a ${vinculacion}! Ya puedes gestionar tus citas.`);
+            await msg.reply(`Â¡Cuenta vinculada exitosamente a ${vinculacion}! Ya puedes gestionar tus citas.`);
             await guardarConversacion(query, chatKey, { paso: "menu_principal" });
             await mostrarMenuPrincipal(msg);
         } else if (vinculacion === "invalido") {
-            await msg.reply("El documento de identidad no se encuentra registrado o el número de teléfono no coincide. Verifica tus datos e intenta nuevamente (ejemplo: Vincular 12345678901 o Vincular 12345678901 3210).");
+            await msg.reply("El documento de identidad no se encuentra registrado o el nÃºmero de telÃ©fono no coincide. Verifica tus datos e intenta nuevamente (ejemplo: Vincular 12345678901 o Vincular 12345678901 3210).");
         } else {
-            await msg.reply("Formato de vinculación inválido. Usa: Vincular <documento> o Vincular <documento> <ultimos_4_dígitos_del_teléfono>");
+            await msg.reply("Formato de vinculaciÃ³n invÃ¡lido. Usa: Vincular <documento> o Vincular <documento> <ultimos_4_dÃ­gitos_del_telÃ©fono>");
         }
         return;
     }
 
-    // Tarea 2: Salir / finalizar sesión (Opción 4 o salir/adios): elimina sesión en BD y despide cordialmente
-    if (/^(4|salir|adios|adiós)$/i.test(consulta.trim())) {
+    // Tarea 2: Salir / finalizar sesiÃ³n (OpciÃ³n 4 o salir/adios): elimina sesiÃ³n en BD y despide cordialmente
+    if (/^(4|salir|adios|adiÃ³s)$/i.test(consulta.trim())) {
         await eliminarSesion(query, chatKey, "conversacion");
-        await msg.reply("Gracias por comunicarte con CliniCita. Tu sesión ha finalizado. ¡Hasta pronto!");
+        await msg.reply("Gracias por comunicarte con CliniCita. Tu sesiÃ³n ha finalizado. Â¡Hasta pronto!");
         return;
     }
 
-    // Reset global / retorno al menú principal con '0', 'menu', 'menú'
-    if (/^(0|menu|menú)$/i.test(consulta.trim())) {
+    // Reset global / retorno al menÃº principal con '0', 'menu', 'menÃº'
+    if (/^(0|menu|menÃº)$/i.test(consulta.trim())) {
         await guardarConversacion(query, chatKey, { paso: "menu_principal" });
         await mostrarMenuPrincipal(msg);
         return;
     }
 
-    // Tarea 2: Menú Principal con prioridad absoluta a las opciones numéricas
+    // Tarea 2: MenÃº Principal con prioridad absoluta a las opciones numÃ©ricas
     if (!contexto.paso || contexto.paso === "menu_principal") {
         if (consulta === "1") {
             const citasActivas = await obtenerCitasActivas(query, { telefono, lid });
@@ -1434,37 +1632,37 @@ async function procesarMensaje({ client, msg, consulta, query, db = conexion, cl
             }
             await guardarConversacion(query, chatKey, { paso: "menu_cita_seleccion", citasActivas, telefono, lid });
             const textoCitas = citasActivas.map((c, i) => `${i + 1}. ${formatoCita(c)}`).join("\n");
-            await msg.reply(`Tus citas activas:\n${textoCitas}\n\nResponde con el número de la cita para gestionar, o 0 para regresar al menú principal.`);
+            await msg.reply(`Tus citas activas:\n${textoCitas}\n\nResponde con el nÃºmero de la cita para gestionar, o 0 para regresar al menÃº principal.`);
             return;
         }
 
         if (consulta === "2") {
             const citasActivas = await obtenerCitasActivas(query, { telefono, lid });
             if (!citasActivas.length) {
-                await msg.reply("No tienes citas activas para registrar síntomas.");
+                await msg.reply("No tienes citas activas para registrar sÃ­ntomas.");
                 await mostrarMenuPrincipal(msg);
                 return;
             }
             await guardarConversacion(query, chatKey, { paso: "menu_sintomas_seleccion", citasActivas, telefono, lid });
             const textoCitas = citasActivas.map((c, i) => `${i + 1}. ${formatoCita(c)}`).join("\n");
-            await msg.reply(`Tus citas activas para preconsulta:\n${textoCitas}\n\nResponde con el número de la cita para registrar síntomas, o 0 para regresar al menú principal.`);
+            await msg.reply(`Tus citas activas para preconsulta:\n${textoCitas}\n\nResponde con el nÃºmero de la cita para registrar sÃ­ntomas, o 0 para regresar al menÃº principal.`);
             return;
         }
 
         if (consulta === "3") {
             await guardarConversacion(query, chatKey, { paso: "ia_activo" });
-            await msg.reply("Has ingresado al modo de consulta con nuestro Asistente de IA. Puedes hacer tus preguntas en lenguaje natural sobre CliniCita, preparación para exámenes o consultas generales. (Escribe '0' o 'MENU' en cualquier momento para volver al menú principal).");
+            await msg.reply("Has ingresado al modo de consulta con nuestro Asistente de IA. Puedes hacer tus preguntas en lenguaje natural sobre CliniCita, preparaciÃ³n para exÃ¡menes o consultas generales. (Escribe '0' o 'MENU' en cualquier momento para volver al menÃº principal).");
             return;
         }
 
-        // Si es cualquier otro número
+        // Si es cualquier otro nÃºmero
         if (/^\d+$/.test(consulta)) {
-            await msg.reply("Opción no válida. Por favor responde únicamente con el número de la opción deseada (1, 2, 3 o 4).");
+            await msg.reply("OpciÃ³n no vÃ¡lida. Por favor responde Ãºnicamente con el nÃºmero de la opciÃ³n deseada (1, 2, 3 o 4).");
             await mostrarMenuPrincipal(msg);
             return;
         }
 
-        // Consultas en lenguaje natural desde el menú principal
+        // Consultas en lenguaje natural desde el menÃº principal
         await guardarConversacion(query, chatKey, { paso: "ia_activo" });
         await ejecutarAccionOperativaOIA({
             client,
@@ -1482,19 +1680,19 @@ async function procesarMensaje({ client, msg, consulta, query, db = conexion, cl
         return;
     }
 
-    // Flujo Reprogramación: Esperando nueva fecha y hora
+    // Flujo ReprogramaciÃ³n: Esperando nueva fecha y hora
     if (contexto.paso === "reprogramar_esperando_fecha") {
         await manejarPasoReprogramar({ consulta, contexto, query, client, msg, chatKey, clasificar, responder, extraerFechaHora });
         return;
     }
 
-    // Flujo Desambiguación IA: Selección de cita para acción operativa
+    // Flujo DesambiguaciÃ³n IA: SelecciÃ³n de cita para acciÃ³n operativa
     if (contexto.paso === "ia_seleccion_accion") {
         await manejarPasoSeleccionAccion({ consulta, contexto, query, client, msg, chatKey, extraerFechaHora });
         return;
     }
 
-    // Modo Asistente de IA (Opción 3 activo)
+    // Modo Asistente de IA (OpciÃ³n 3 activo)
     if (contexto.paso === "ia_activo") {
         await ejecutarAccionOperativaOIA({
             client,
@@ -1522,7 +1720,7 @@ async function procesarMensaje({ client, msg, consulta, query, db = conexion, cl
         }
         const citas = contexto.citasActivas || [];
         if (!Number.isInteger(indice) || indice < 1 || indice > citas.length) {
-            await msg.reply("Número de cita no válido. Responde con el número de la cita o 0 para regresar.");
+            await msg.reply("NÃºmero de cita no vÃ¡lido. Responde con el nÃºmero de la cita o 0 para regresar.");
             return;
         }
         const cita = citas[indice - 1];
@@ -1537,7 +1735,7 @@ async function procesarMensaje({ client, msg, consulta, query, db = conexion, cl
             telefono,
             lid
         });
-        await msg.reply(`Has seleccionado la cita del ${formatoCita(cita)}.\n¿Qué deseas hacer?\n1. Confirmar cita\n2. Cancelar cita\n0. Volver`);
+        await msg.reply(`Has seleccionado la cita del ${formatoCita(cita)}.\nÂ¿QuÃ© deseas hacer?\n1. Confirmar cita\n2. Cancelar cita\n0. Volver`);
         return;
     }
 
@@ -1548,7 +1746,7 @@ async function procesarMensaje({ client, msg, consulta, query, db = conexion, cl
             if (citasActivas.length) {
                 await guardarConversacion(query, chatKey, { paso: "menu_cita_seleccion", citasActivas, telefono: contexto.telefono, lid: contexto.lid });
                 const textoCitas = citasActivas.map((c, i) => `${i + 1}. ${formatoCita(c)}`).join("\n");
-                await msg.reply(`Tus citas activas:\n${textoCitas}\n\nResponde con el número de la cita para gestionar, o 0 para regresar al menú principal.`);
+                await msg.reply(`Tus citas activas:\n${textoCitas}\n\nResponde con el nÃºmero de la cita para gestionar, o 0 para regresar al menÃº principal.`);
             } else {
                 await guardarConversacion(query, chatKey, { paso: "menu_principal" });
                 await mostrarMenuPrincipal(msg);
@@ -1557,25 +1755,33 @@ async function procesarMensaje({ client, msg, consulta, query, db = conexion, cl
         }
 
         if (consulta === "1") {
-            await query("UPDATE citas SET estado = 'Confirmada' WHERE cita_id = ?", [contexto.citaId]);
+            const res = await query("UPDATE citas SET estado = 'Confirmada' WHERE cita_id = ? AND estado IN ('Pendiente', 'Confirmada')", [contexto.citaId]);
             await query("UPDATE recordatorios SET respuesta_paciente = 1, estado_entrega = 'Entregado' WHERE cita_id = ?", [contexto.citaId]);
             await guardarConversacion(query, chatKey, { paso: "menu_principal" });
-            await msg.reply("¡Cita confirmada exitosamente! Gracias por usar CliniCita.");
+            if (res.affectedRows > 0) {
+                await msg.reply("Â¡Cita confirmada exitosamente! Gracias por usar CliniCita.");
+            } else {
+                await msg.reply("La cita no se pudo confirmar o ya no se encuentra activa.");
+            }
             await mostrarMenuPrincipal(msg);
             return;
         }
 
         if (consulta === "2") {
-            await query("UPDATE citas SET estado = 'Cancelada' WHERE cita_id = ?", [contexto.citaId]);
+            const res = await query("UPDATE citas SET estado = 'Cancelada' WHERE cita_id = ? AND estado IN ('Pendiente', 'Confirmada')", [contexto.citaId]);
             await query("UPDATE recordatorios SET respuesta_paciente = 0, estado_entrega = 'Entregado' WHERE cita_id = ?", [contexto.citaId]);
-            await reasignarCupoListaEspera(conexion, contexto.citaData, client);
+            if (res.affectedRows > 0) {
+                await reasignarCupoListaEspera(conexion, contexto.citaData, client).catch(err => console.error("[ListaEspera] Error en reasignaciÃ³n:", err.message));
+                await msg.reply(`Hola ${contexto.citaData.paciente || "paciente"}, tu cita fue cancelada correctamente.`);
+            } else {
+                await msg.reply("La cita no se pudo cancelar o ya se encuentra cancelada.");
+            }
             await guardarConversacion(query, chatKey, { paso: "menu_principal" });
-            await msg.reply(`Hola ${contexto.citaData.paciente}, tu cita fue cancelada correctamente.`);
             await mostrarMenuPrincipal(msg);
             return;
         }
 
-        await msg.reply("Opción no válida. Responde 1 para Confirmar, 2 para Cancelar o 0 para Volver.");
+        await msg.reply("OpciÃ³n no vÃ¡lida. Responde 1 para Confirmar, 2 para Cancelar o 0 para Volver.");
         return;
     }
 
@@ -1589,7 +1795,7 @@ async function procesarMensaje({ client, msg, consulta, query, db = conexion, cl
         }
         const citas = contexto.citasActivas || [];
         if (!Number.isInteger(indice) || indice < 1 || indice > citas.length) {
-            await msg.reply("Número de cita no válido. Responde con el número de la cita o 0 para regresar.");
+            await msg.reply("NÃºmero de cita no vÃ¡lido. Responde con el nÃºmero de la cita o 0 para regresar.");
             return;
         }
         const cita = citas[indice - 1];
@@ -1604,7 +1810,7 @@ async function procesarMensaje({ client, msg, consulta, query, db = conexion, cl
             telefono,
             lid
         });
-        await msg.reply(`Has seleccionado la cita del ${formatoCita(cita)}. Por favor, escribe brevemente tus síntomas o motivo de consulta:`);
+        await msg.reply(`Has seleccionado la cita del ${formatoCita(cita)}. Por favor, escribe brevemente tus sÃ­ntomas o motivo de consulta:`);
         return;
     }
 
@@ -1616,29 +1822,43 @@ async function procesarMensaje({ client, msg, consulta, query, db = conexion, cl
             paso: "confirmando_sintomas",
             sintomasTemp: sintomasTexto
         });
-        await msg.reply(`Has escrito:\n"${sintomasTexto}"\n\n¿Deseas confirmar este registro de síntomas?\n1. Sí\n2. No`);
+        await msg.reply(`Has escrito:\n"${sintomasTexto}"\n\nÂ¿Deseas confirmar este registro de sÃ­ntomas?\n1. SÃ­\n2. No`);
         return;
     }
 
     // Flow 2: Confirming symptoms registration
     if (contexto.paso === "confirmando_sintomas") {
-        if (consulta === "1" || /^si|sí$/i.test(consulta)) {
-            await query(
-                "INSERT INTO fichas_preconsulta (cita_id, paciente_id, sintomas) VALUES (?, ?, ?)",
-                [contexto.citaId, contexto.pacienteId, contexto.sintomasTemp]
+        if (consulta === "1" || /^si|sÃ­$/i.test(consulta)) {
+            const existente = await query(
+                "SELECT ficha_id, sintomas FROM fichas_preconsulta WHERE cita_id = ? LIMIT 1",
+                [contexto.citaId]
             );
+            if (existente.length) {
+                const sintomasActualizados = existente[0].sintomas
+                    ? `${existente[0].sintomas} | ${contexto.sintomasTemp}`
+                    : contexto.sintomasTemp;
+                await query(
+                    "UPDATE fichas_preconsulta SET sintomas = ?, enviado = 1 WHERE ficha_id = ?",
+                    [sintomasActualizados, existente[0].ficha_id]
+                );
+            } else {
+                await query(
+                    "INSERT INTO fichas_preconsulta (cita_id, paciente_id, sintomas, enviado) VALUES (?, ?, ?, 1)",
+                    [contexto.citaId, contexto.pacienteId, contexto.sintomasTemp]
+                );
+            }
             await guardarConversacion(query, chatKey, { paso: "menu_principal" });
-            await msg.reply("¡Información de preconsulta registrada correctamente! Gracias.");
+            await msg.reply("Â¡InformaciÃ³n de preconsulta registrada correctamente! Gracias.");
             await mostrarMenuPrincipal(msg);
             return;
         }
         if (consulta === "2" || /^no$/i.test(consulta)) {
             await guardarConversacion(query, chatKey, { paso: "menu_principal" });
-            await msg.reply("Registro de síntomas cancelado.");
+            await msg.reply("Registro de sÃ­ntomas cancelado.");
             await mostrarMenuPrincipal(msg);
             return;
         }
-        await msg.reply("Por favor responde 1 para Sí o 2 para No.");
+        await msg.reply("Por favor responde 1 para SÃ­ o 2 para No.");
         return;
     }
 
@@ -1648,7 +1868,7 @@ async function procesarMensaje({ client, msg, consulta, query, db = conexion, cl
 }
 
 // ============================================================
-// 1.6.1 INTEGRACIÓN RIESGO NO-SHOW EN RECORDATORIOS
+// 1.6.1 INTEGRACIÃ“N RIESGO NO-SHOW EN RECORDATORIOS
 // ============================================================
 
 async function obtenerNivelRiesgo(pacienteId) {
@@ -1684,15 +1904,15 @@ async function enviarRecordatorios({ client, query }) {
         if (!telefono) continue;
         const fechaCitaActual = fechaCita(cita);
         if (!fechaCitaActual) {
-            console.warn(`Cita ${cita.cita_id} tiene una fecha u hora inválida`);
+            console.warn(`Cita ${cita.cita_id} tiene una fecha u hora invÃ¡lida`);
             continue;
         }
         const fecha = fechaCitaActual.toLocaleString("es-CO", { timeZone: CLINIC_TIMEZONE, dateStyle: "medium", timeStyle: "short" });
-        const mensajeBase = `Hola ${cita.paciente}. Te recordamos tu cita médica el ${fecha}. Responde CONFIRMAR o CANCELAR.`;
+        const mensajeBase = `Hola ${cita.paciente}. Te recordamos tu cita mÃ©dica el ${fecha}. Responde CONFIRMAR o CANCELAR.`;
 
         // 1.6.1: Consultar nivel de riesgo del paciente
         const nivelRiesgo = await obtenerNivelRiesgo(cita.paciente_id);
-        const esAltoRiesgo = nivelRiesgo === "Alto" || nivelRiesgo === "Crítico";
+        const esAltoRiesgo = nivelRiesgo === "Alto" || nivelRiesgo === "CrÃ­tico";
 
         // Canal 1: WhatsApp (siempre)
         const enviadoWhatsApp = await enviarWhatsApp(client, query, {
@@ -1715,7 +1935,7 @@ async function enviarRecordatorios({ client, query }) {
             enviadoSMS = resultadoSMS.enviado;
             console.log(`[Recordatorio] Paciente ${cita.paciente} (${cita.paciente_id}) - Riesgo: ${nivelRiesgo} - Doble canal: WhatsApp + SMS (${resultadoSMS.proveedor})`);
         } else {
-            console.log(`[Recordatorio] Paciente ${cita.paciente} (${cita.paciente_id}) - Riesgo: ${nivelRiesgo} - Canal único: WhatsApp`);
+            console.log(`[Recordatorio] Paciente ${cita.paciente} (${cita.paciente_id}) - Riesgo: ${nivelRiesgo} - Canal Ãºnico: WhatsApp`);
         }
 
         const exitoGeneral = enviadoWhatsApp && enviadoSMS;
@@ -1733,7 +1953,7 @@ async function enviarRecordatorios({ client, query }) {
         const canalEnvio = esAltoRiesgo ? "WhatsApp+SMS" : "WhatsApp";
         await query("UPDATE recordatorios SET fecha_envio = NOW(), estado_entrega = 'Enviado', canal_envio = ? WHERE cita_id = ?", [canalEnvio, cita.cita_id]);
 
-        // Registrar autorización para respuesta a este recordatorio
+        // Registrar autorizaciÃ³n para respuesta a este recordatorio
         const telLimpio = limpiarTelefonoParaValidacion(telefono);
         if (telLimpio) {
             await guardarSesion(query, telLimpio, "autorizacion", { timestamp: Date.now() }, VENTANA_VALIDACION_REMINDER_MS);
@@ -1741,4 +1961,11 @@ async function enviarRecordatorios({ client, query }) {
     }
 }
 
-module.exports = { iniciarWhatsApp, clasificarConFallback, normalizarClasificacion };
+module.exports = {
+    iniciarWhatsApp,
+    clasificarConFallback,
+    normalizarClasificacion,
+    procesarMensaje,
+    enviarRecordatorios
+};
+

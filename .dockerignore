@@ -10,7 +10,6 @@ ml-service/feature_importance.csv
 **/*.pyc
 *.log
 .wwebjs_auth
-.wwebjs_cache
 debug.log
 server.log
 docker-compose
