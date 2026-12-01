@@ -70,6 +70,8 @@ const DESTINO_POR_ROL = {
 // Estados de una cita que todavía "cuentan" como próximas.
 // Se excluyen Cancelada, Completada y No-Asistio.
 const ESTADOS_PROXIMOS = ["Pendiente", "Confirmada"];
+const citasRecepcionistaPorId = new Map();
+let catalogosEdicionCitaPromise = null;
 
 async function api(ruta, opciones = {}) {
     // Token guardado en el navegador desde el login (null si no hay sesión).
@@ -841,6 +843,8 @@ async function cargarCitasRecepcionista() {
         
         // CAMBIO 1: Asegurar que 'respuesta' exista antes de buscar '.citas'
         const citas = (respuesta && respuesta.citas) ? respuesta.citas : [];
+        citasRecepcionistaPorId.clear();
+        citas.forEach((cita) => citasRecepcionistaPorId.set(String(cita.cita_id), cita));
 
         tbody.innerHTML = "";
 
@@ -864,8 +868,8 @@ async function cargarCitasRecepcionista() {
                 <td>${escaparHTML(cita.especialidad) || ""}</td>
                 <td>${estadoBadge}</td>
                 <td>
-                    <button class="btn btn-outline-clinicita btn-sm" data-accion="editar" data-cita-id="${cita.cita_id}" data-paciente-id="${cita.paciente_id}">
-                        <i class="bi bi-pencil"></i>
+                    <button type="button" class="btn btn-outline-clinicita btn-sm" data-accion="editar" data-cita-id="${cita.cita_id}" title="Editar cita">
+                        <i class="bi bi-pencil" aria-hidden="true"></i> Editar
                     </button>
                 </td>
             `;
@@ -886,6 +890,144 @@ async function cargarCitasRecepcionista() {
         mostrarAlerta(error.message || "No fue posible listar las citas", "danger");
     }
 }
+
+async function cargarCatalogosEdicionCita() {
+    if (!catalogosEdicionCitaPromise) {
+        catalogosEdicionCitaPromise = Promise.all([api("/medicos"), api("/sedes")]).catch((error) => {
+            catalogosEdicionCitaPromise = null;
+            throw error;
+        });
+    }
+    return catalogosEdicionCitaPromise;
+}
+
+async function abrirEdicionCita(citaId) {
+    const cita = citasRecepcionistaPorId.get(String(citaId));
+    const dialogo = document.getElementById("dialogo-editar-cita");
+    const formulario = document.getElementById("form-editar-cita");
+    const error = document.getElementById("error-editar-cita");
+    if (!cita || !dialogo || !formulario) return;
+
+    const medico = formulario.elements.medico_id;
+    const sede = formulario.elements.sede_id;
+    medico.innerHTML = "";
+    sede.innerHTML = '<option value="">Sin sede</option>';
+    error.classList.add("d-none");
+
+    const boton = [...document.querySelectorAll('#tabla-citas button[data-accion="editar"]')]
+        .find((elemento) => elemento.dataset.citaId === String(citaId));
+    if (boton) boton.disabled = true;
+    try {
+        const [respuestaMedicos, respuestaSedes] = await cargarCatalogosEdicionCita();
+        (respuestaMedicos.medicos || []).forEach((item) => {
+            const opcion = document.createElement("option");
+            opcion.value = String(item.medico_id);
+            opcion.textContent = `${item.nombre_completo} · ${item.especialidad}`;
+            medico.appendChild(opcion);
+        });
+        medico.value = String(cita.medico_id);
+
+        const sedes = respuestaSedes.sedes || [];
+        sedes.forEach((item) => {
+            const opcion = document.createElement("option");
+            opcion.value = String(item.sede_id);
+            opcion.textContent = item.nombre;
+            sede.appendChild(opcion);
+        });
+        const sedeActual = sedes.find((item) => item.nombre === cita.sede);
+        if (sedeActual) {
+            sede.value = String(sedeActual.sede_id);
+        } else if (cita.sede) {
+            const opcionActual = document.createElement("option");
+            opcionActual.value = "__actual__";
+            opcionActual.textContent = `${cita.sede} (actual)`;
+            opcionActual.selected = true;
+            sede.appendChild(opcionActual);
+        } else {
+            sede.value = "";
+        }
+
+        formulario.elements.fecha.value = cita.fecha || "";
+        formulario.elements.hora.value = cita.hora || "";
+        formulario.elements.estado.value = cita.estado || "Pendiente";
+        formulario.elements.motivo.value = cita.motivo || "";
+        formulario.dataset.citaId = String(cita.cita_id);
+        formulario.dataset.sedeInicial = sede.value;
+        formulario.citaOriginal = cita;
+        if (typeof dialogo.showModal === "function") dialogo.showModal();
+        else throw new Error("Este navegador no permite abrir el formulario de edición");
+    } catch (e) {
+        error.textContent = e.message || "No fue posible cargar los datos para editar";
+        error.classList.remove("d-none");
+        if (!dialogo.open && typeof dialogo.showModal === "function") dialogo.showModal();
+    } finally {
+        if (boton) boton.disabled = false;
+    }
+}
+
+document.addEventListener("click", (evento) => {
+    const cerrar = evento.target.closest("[data-cerrar-edicion]");
+    if (cerrar) {
+        document.getElementById("dialogo-editar-cita")?.close();
+        return;
+    }
+    const boton = evento.target.closest('button[data-accion="editar"]');
+    if (boton) abrirEdicionCita(boton.dataset.citaId);
+});
+
+document.addEventListener("submit", async (evento) => {
+    const formulario = evento.target.closest("#form-editar-cita");
+    if (!formulario) return;
+    evento.preventDefault();
+    if (formulario.dataset.guardando === "true") return;
+
+    const id = formulario.dataset.citaId;
+    const cita = formulario.citaOriginal;
+    const error = document.getElementById("error-editar-cita");
+    const boton = document.getElementById("guardar-edicion-cita");
+    if (!cita) {
+        error.textContent = "La cita ya no está disponible. Cierra el formulario y actualiza la tabla.";
+        error.classList.remove("d-none");
+        return;
+    }
+
+    const datos = new FormData(formulario);
+    const cambios = {};
+    if (datos.get("medico_id") !== String(cita.medico_id)) cambios.medico_id = Number(datos.get("medico_id"));
+    const sedeSeleccionada = String(datos.get("sede_id") || "");
+    if (sedeSeleccionada !== formulario.dataset.sedeInicial && sedeSeleccionada !== "__actual__") {
+        cambios.sede_id = sedeSeleccionada ? Number(sedeSeleccionada) : "";
+    }
+    if (datos.get("fecha") !== cita.fecha) cambios.fecha = datos.get("fecha");
+    if (datos.get("hora") !== cita.hora) cambios.hora = datos.get("hora");
+    if (datos.get("estado") !== cita.estado) cambios.estado = datos.get("estado");
+    if (datos.get("motivo") !== (cita.motivo || "")) cambios.motivo = datos.get("motivo");
+    if (!Object.keys(cambios).length) {
+        error.textContent = "No realizaste ningún cambio.";
+        error.classList.remove("d-none");
+        return;
+    }
+
+    formulario.dataset.guardando = "true";
+    boton.disabled = true;
+    error.classList.add("d-none");
+    try {
+        const respuesta = await api(`/citas/admin/${encodeURIComponent(id)}`, {
+            method: "PUT",
+            body: JSON.stringify(cambios)
+        });
+        document.getElementById("dialogo-editar-cita").close();
+        mostrarAlerta(respuesta.mensaje || "Cita actualizada correctamente", "success");
+        await cargarCitasRecepcionista();
+    } catch (e) {
+        error.textContent = e.message || "No fue posible actualizar la cita. Revisa los datos e inténtalo de nuevo.";
+        error.classList.remove("d-none");
+    } finally {
+        formulario.dataset.guardando = "false";
+        boton.disabled = false;
+    }
+});
+
 /**
  * Carga agenda para el panel de médico con coloreo de riesgo
  */

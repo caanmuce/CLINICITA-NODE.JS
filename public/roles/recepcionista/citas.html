@@ -23,6 +23,7 @@
         </aside>
         <main class="col-lg-10 app-content">
             <h1 class="h3 mb-4">Gestión de citas</h1>
+            <div id="alerta-sistema" class="alert d-none" role="status" aria-live="polite"></div>
             <div class="panel-card mb-4">
                 <form class="row g-2" id="filtros-citas">
                     <div class="col-md-3"><input class="form-control" type="date" name="fecha" aria-label="Fecha"></div>
@@ -64,9 +65,38 @@
                     No hay citas para mostrar. Conectar listado con la base de datos.
                 </div>
             </div>
+            <dialog id="dialogo-editar-cita" class="p-0 border-0 rounded-3 shadow-lg" aria-labelledby="titulo-editar-cita" style="width:min(640px, calc(100vw - 2rem)); max-width:none">
+                <div class="panel-card m-0">
+                    <div class="d-flex justify-content-between align-items-center mb-3">
+                        <h2 id="titulo-editar-cita" class="h5 mb-0">Editar cita</h2>
+                        <button type="button" class="btn-close" data-cerrar-edicion aria-label="Cerrar"></button>
+                    </div>
+                    <div id="error-editar-cita" class="alert alert-danger d-none" role="alert"></div>
+                    <form id="form-editar-cita">
+                        <div class="row g-3">
+                            <div class="col-md-6"><label class="form-label" for="editar-fecha">Fecha</label><input class="form-control" id="editar-fecha" name="fecha" type="date" required></div>
+                            <div class="col-md-6"><label class="form-label" for="editar-hora">Hora</label><input class="form-control" id="editar-hora" name="hora" type="time" required></div>
+                            <div class="col-md-6"><label class="form-label" for="editar-medico">Médico</label><select class="form-select" id="editar-medico" name="medico_id" required></select></div>
+                            <div class="col-md-6"><label class="form-label" for="editar-sede">Sede</label><select class="form-select" id="editar-sede" name="sede_id"><option value="">Sin sede</option></select></div>
+                            <div class="col-md-6"><label class="form-label" for="editar-estado">Estado</label><select class="form-select" id="editar-estado" name="estado" required>
+                                <option>Pendiente</option><option>Confirmada</option><option>Cancelada</option><option>Completada</option><option>No-Asistio</option>
+                            </select></div>
+                            <div class="col-12"><label class="form-label" for="editar-motivo">Motivo</label><textarea class="form-control" id="editar-motivo" name="motivo" rows="3" maxlength="255"></textarea></div>
+                        </div>
+                        <div class="d-flex justify-content-end gap-2 mt-4">
+                            <button type="button" class="btn btn-outline-secondary" data-cerrar-edicion>Cancelar</button>
+                            <button type="submit" class="btn btn-clinicita" id="guardar-edicion-cita">Guardar cambios</button>
+                        </div>
+                    </form>
+                </div>
+            </dialog>
         </main>
     </div>
 </div>
+<style>
+    #dialogo-editar-cita::backdrop { background: rgb(15 23 42 / 55%); }
+    #dialogo-editar-cita[open] { max-height: calc(100vh - 2rem); overflow: auto; }
+</style>
 <script src="../../assets/js/app.js"></script>
 <script>
 </script>
