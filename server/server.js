@@ -2542,7 +2542,7 @@ app.post("/api/recordatorios/:cita_id/reenviar", requireAuth, requireRole("recep
  
         const actualizado = await query(
             `UPDATE recordatorios
-             SET estado_entrega = 'Pendiente', intentos = 0, fecha_envio = NULL, ultimo_intento = NULL
+             SET estado_entrega = 'Pendiente', intentos = 0, fecha_envio = NULL, ultimo_intento = NULL, canal_envio = 'WhatsApp'
              WHERE cita_id = ?`,
             [citaId]
         );
