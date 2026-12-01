@@ -911,6 +911,7 @@ async function abrirEdicionCita(citaId) {
     const medico = formulario.elements.medico_id;
     const sede = formulario.elements.sede_id;
     medico.innerHTML = "";
+    medico.required = true;
     sede.innerHTML = '<option value="">Sin sede</option>';
     error.classList.add("d-none");
 
@@ -925,7 +926,18 @@ async function abrirEdicionCita(citaId) {
             opcion.textContent = `${item.nombre_completo} · ${item.especialidad}`;
             medico.appendChild(opcion);
         });
-        medico.value = String(cita.medico_id);
+        const medicoActualDisponible = [...medico.options].some((opcion) => opcion.value === String(cita.medico_id));
+        if (medicoActualDisponible) {
+            medico.value = String(cita.medico_id);
+        } else {
+            const opcionActual = document.createElement("option");
+            opcionActual.value = String(cita.medico_id);
+            opcionActual.textContent = `${cita.medico} (inactivo; solo para conservar la asignación actual)`;
+            opcionActual.selected = true;
+            opcionActual.disabled = true;
+            medico.appendChild(opcionActual);
+            medico.required = false;
+        }
 
         const sedes = respuestaSedes.sedes || [];
         sedes.forEach((item) => {
@@ -993,7 +1005,8 @@ document.addEventListener("submit", async (evento) => {
 
     const datos = new FormData(formulario);
     const cambios = {};
-    if (datos.get("medico_id") !== String(cita.medico_id)) cambios.medico_id = Number(datos.get("medico_id"));
+    const medicoSeleccionado = datos.get("medico_id");
+    if (medicoSeleccionado && medicoSeleccionado !== String(cita.medico_id)) cambios.medico_id = Number(medicoSeleccionado);
     const sedeSeleccionada = String(datos.get("sede_id") || "");
     if (sedeSeleccionada !== formulario.dataset.sedeInicial && sedeSeleccionada !== "__actual__") {
         cambios.sede_id = sedeSeleccionada ? Number(sedeSeleccionada) : "";
