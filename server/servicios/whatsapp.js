@@ -1,4 +1,4 @@
-const cron = require("node-cron");
+﻿const cron = require("node-cron");
 const axios = require("axios");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -10,7 +10,14 @@ const CONVERSACION_TTL_MS = Number(process.env.WHATSAPP_CONVERSATION_TTL_MS) || 
 const CLINIC_TIMEZONE = process.env.CLINIC_TIMEZONE || "America/Bogota";
 const CLINIC_UTC_OFFSET = process.env.CLINIC_UTC_OFFSET || "-05:00";
 const DEBUG = process.env.DEBUG === "true";
-const ONLY_REMINDER_RECIPIENTS = process.env.WHATSAPP_ONLY_REMINDER_RECIPIENTS !== "false";
+// Holgura entre el reloj del equipo y el de WhatsApp al decidir qué mensajes son "históricos".
+const TOLERANCIA_RELOJ_SEG = 5;
+const MAX_REINICIOS_CLIENTE = 3;
+// Recordatorios: tope de intentos por cita y espera mínima entre reintentos.
+const MAX_INTENTOS_RECORDATORIO = 3;
+const ESPERA_REINTENTO_RECORDATORIO_MIN = 10;
+// Misma regla que server.js: solo fuera de producción.
+const DEVELOPER_MODE = process.env.NODE_ENV !== "production" && process.env.DEVELOPER_MODE === "true";
 
 // Las autorizaciones de respuesta a recordatorios duran 24 h.
 const VENTANA_VALIDACION_REMINDER_MS = 24 * 60 * 60 * 1000;
@@ -171,45 +178,83 @@ async function obtenerTelefonoEntrante(client, msg) {
     return telefonoMapeado || "";
 }
 
-async function puedeResponderEnPruebas(query, telefono, lid, consulta = "") {
-    if (ONLY_REMINDER_RECIPIENTS === false) {
+// Lee un booleano de entorno tolerando espacios y mayúsculas. Sin valor (o con un valor irreconocible,
+// p. ej. un error de tipeo) devuelve el valor por defecto, que para el filtro de remitentes es el SEGURO (true).
+function leerBooleanoEnv(valor, porDefecto) {
+    if (valor === undefined || valor === null) return porDefecto;
+    const texto = String(valor).trim().toLowerCase();
+    if (!texto) return porDefecto;
+    if (["false", "0", "no", "off"].includes(texto)) return false;
+    if (["true", "1", "si", "sí", "yes", "on"].includes(texto)) return true;
+    return porDefecto;
+}
+
+// Se evalúa en cada mensaje (no al cargar el módulo): así refleja siempre el entorno real del proceso.
+const soloDestinatariosDeRecordatorio = () => leerBooleanoEnv(process.env.WHATSAPP_ONLY_REMINDER_RECIPIENTS, true);
+
+/**
+ * Con WHATSAPP_ONLY_REMINDER_RECIPIENTS activo (por defecto), el bot solo atiende a pacientes REGISTRADOS
+ * (por @c.us o por @lid vinculado) que tengan una cita activa, una solicitud de lista de espera activa o
+ * una oferta pendiente. Cualquier otro remitente se ignora sin enviarle nada.
+ */
+async function remitenteAutorizado(query, telefono, lid) {
+    if (!soloDestinatariosDeRecordatorio()) return true;
+
+    const paciente = await buscarPacienteRemitente(query, telefono, lid);
+    if (!paciente) return false;
+
+    const id = paciente.paciente_id;
+    const activos = await query(`
+        SELECT 1 AS ok FROM citas
+        WHERE paciente_id = ? AND estado IN ('Pendiente', 'Confirmada') AND fecha_cita >= DATE_SUB(CURDATE(), INTERVAL 1 DAY)
+        UNION ALL
+        SELECT 1 FROM lista_espera WHERE paciente_id = ? AND estado_espera IN ('Activo', 'Ofertado')
+        UNION ALL
+        SELECT 1 FROM lista_espera_ofertas WHERE paciente_id = ? AND estado = 'Pendiente' AND vence_en > NOW()
+        LIMIT 1
+    `, [id, id, id]);
+    return activos.length > 0;
+}
+
+/**
+ * Punto de entrada de todo mensaje entrante (ya filtrado por tipo/antigüedad). El orden importa:
+ * 1) autorización (silencio total si no pasa), 2) aviso de "no registrado" (solo en modo abierto),
+ * 3) flujo del bot (incluye Vincular). Devuelve true si el mensaje llegó a procesarse.
+ */
+async function procesarMensajeEntrante({ client, msg, query, db = conexion, ia = null }) {
+    const consulta = String(msg.body || "").trim();
+    const estricto = soloDestinatariosDeRecordatorio();
+    const lid = String(msg.from).endsWith("@lid") ? msg.from : null;
+
+    try {
+        const telefono = await obtenerTelefonoEntrante(client, msg);
+        if (estricto) {
+            if (!(await remitenteAutorizado(query, telefono, lid))) {
+                debugLog(`[WA-AUTH] Ignorado en silencio: ${lid || msg.from} no es un paciente registrado con cita o solicitud activa.`);
+                return false;
+            }
+        } else if (!/^vincular\b/i.test(consulta)) {
+            // Modo abierto: la vinculación explícita es el único flujo permitido antes de identificar al remitente.
+            const paciente = await buscarPacienteRemitente(query, telefono, lid);
+            if (!paciente) {
+                await informarRemitenteNoRegistrado(query, msg, lid || msg.from);
+                return false;
+            }
+        }
+    } catch (error) {
+        // Fallo al evaluar quién escribe: se deniega sin responder (nunca se contesta a un remitente sin verificar).
+        console.error("[WA-AUTH] No se pudo evaluar al remitente; mensaje ignorado:", error.message);
+        return false;
+    }
+
+    try {
+        await procesarMensaje({ client, msg, consulta, query, db, clasificar: ia?.clasificar, responder: ia?.responder, extraerFechaHora: ia?.extraerFechaHora });
         return true;
+    } catch (error) {
+        console.error("Error procesando mensaje de WhatsApp:", error.message);
+        await msg.reply("Lo siento, ocurrió un error interno procesando tu solicitud. Escribe 0 para volver al menú principal.").catch(() => {});
+        return false;
     }
-
-    const telLimpio = limpiarTelefonoParaValidacion(telefono);
-    const remitenteKey = telLimpio || lid || "";
-
-    // 1. Validar autorización persistida (24 h) para este remitente.
-    if (remitenteKey) {
-        const autorizacion = await leerSesion(query, remitenteKey, "autorizacion");
-        if (autorizacion && Date.now() - Number(autorizacion.timestamp) <= VENTANA_VALIDACION_REMINDER_MS) {
-            return true;
-        }
-    }
-
-    if (telLimpio && telLimpio.length >= 10) {
-        const remitenteUltimosDigitos = telLimpio.slice(-10);
-        const autorizaciones = await query(`
-            SELECT chat_id, payload FROM whatsapp_sesiones
-            WHERE tipo = 'autorizacion' AND expira_en > NOW()
-        `);
-        for (const fila of autorizaciones) {
-            const telefonoAutorizado = String(fila.chat_id);
-            if (telefonoAutorizado.slice(-10) === remitenteUltimosDigitos) return true;
-        }
-    }
-
-    // 2. Validar si existe un recordatorio activo pendiente en la base de datos para este número/LID
-    const citaRecordatorio = await obtenerCitaDelUltimoRecordatorio(query, telefono, lid);
-    if (citaRecordatorio) {
-        if (remitenteKey) {
-            await guardarSesion(query, remitenteKey, "autorizacion", { timestamp: Date.now() }, VENTANA_VALIDACION_REMINDER_MS);
-        }
-        return true;
-    }
-
-    debugLog(`[WhatsApp] Mensaje ignorado estrictamente: el remitente (tel: ${telefono || "n/d"}, lid: ${lid || "n/d"}) no tiene un recordatorio activo pendiente.`);
-    return false;
 }
 
 async function obtenerCitaDelUltimoRecordatorio(query, telefono, lid) {
@@ -297,7 +342,7 @@ async function clasificarConFallback(consulta, clasificarLLM) {
         const clasificacion = normalizarClasificacion(resultado);
         if (clasificacion && clasificacion.intencion !== "OTRO") return clasificacion;
     } catch (error) {
-        debugLog(`[OmniRoute] Fallback local: ${error.message}`);
+        debugLog(`[IA] Fallback local: ${error.message}`);
     }
     return clasificarLocal(consulta);
 }
@@ -310,43 +355,77 @@ function esRespuestaAfirmativa(texto) {
     return /^(si|sí|s[ií] claro|claro|correcto|agregar|cambiar)[.!\s]*$/i.test(texto.trim());
 }
 
+const GEMINI_BASE_URL_DEFECTO = "https://generativelanguage.googleapis.com/v1beta/openai";
+const GEMINI_MODELO_DEFECTO = "gemini-3.5-flash-lite";
+
+/**
+ * Decide qué proveedor de IA (endpoint compatible con OpenAI) usa el chatbot.
+ * AI_PROVIDER=omniroute|gemini lo fuerza; sin él, OmniRoute tiene prioridad si
+ * hay key y Gemini es la alternativa. Devuelve null si no hay key utilizable.
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {{ nombre: string, apiKey: string, baseURL: string, modelo: string } | null}
+ */
+function resolverProveedorIA(env = process.env) {
+    const omniroute = () => env.OMNIROUTE_API_KEY
+        ? {
+            nombre: "OmniRoute",
+            apiKey: env.OMNIROUTE_API_KEY,
+            baseURL: (env.OMNIROUTE_BASE_URL || "http://localhost:20128/v1").replace(/\/+$/, ""),
+            modelo: env.OMNIROUTE_MODEL || "combo-1"
+        }
+        : null;
+    const gemini = () => env.GEMINI_API_KEY
+        ? {
+            nombre: "Gemini",
+            apiKey: env.GEMINI_API_KEY,
+            baseURL: (env.GEMINI_BASE_URL || GEMINI_BASE_URL_DEFECTO).replace(/\/+$/, ""),
+            modelo: env.GEMINI_MODEL || GEMINI_MODELO_DEFECTO
+        }
+        : null;
+
+    const preferido = (env.AI_PROVIDER || "").trim().toLowerCase();
+    if (preferido === "gemini") return gemini();
+    if (preferido === "omniroute") return omniroute();
+    return omniroute() || gemini();
+}
+
 async function crearClasificador() {
-    if (!process.env.OMNIROUTE_API_KEY) {
-        console.warn("[OmniRoute] Deshabilitada: OMNIROUTE_API_KEY está vacía");
+    const proveedor = resolverProveedorIA();
+    if (!proveedor) {
+        console.warn("[IA] Deshabilitada: define OMNIROUTE_API_KEY o GEMINI_API_KEY (y AI_PROVIDER si quieres forzar uno)");
         return null;
     }
     try {
-        const baseURL = (process.env.OMNIROUTE_BASE_URL || "http://localhost:20128/v1").replace(/\/+$/, "");
-        const modelo = process.env.OMNIROUTE_MODEL || "combo-1";
+        const { nombre, apiKey, baseURL, modelo } = proveedor;
         const cliente = axios.create({
             baseURL,
             headers: {
-                Authorization: `Bearer ${process.env.OMNIROUTE_API_KEY}`,
+                Authorization: `Bearer ${apiKey}`,
                 "Content-Type": "application/json; charset=utf-8"
             },
             timeout: 60000
         });
-        debugLog(`[OmniRoute] Habilitada con modelo ${modelo} y base URL ${baseURL}`);
+        debugLog(`[IA:${nombre}] Habilitada con modelo ${modelo} y base URL ${baseURL}`);
         const extraerTexto = (response) => {
             const contenido = response?.data?.choices?.[0]?.message?.content;
             if (Array.isArray(contenido)) {
                 return contenido.map((parte) => parte?.text || "").join("");
             }
             if (typeof contenido !== "string" || !contenido.trim()) {
-                throw new Error("OmniRoute devolvió una respuesta sin contenido");
+                throw new Error("El proveedor de IA devolvió una respuesta sin contenido");
             }
             return contenido;
         };
         const normalizarResultadoLLM = (resultado) => {
             const clasificacion = normalizarClasificacion(resultado);
             if (!clasificacion) {
-                throw new Error("OmniRoute devolvió una clasificación inválida");
+                throw new Error("El proveedor de IA devolvió una clasificación inválida");
             }
             return clasificacion;
         };
         const clasificar = async (consulta) => {
             try {
-                debugLog(`[OmniRoute] Clasificando: "${consulta}"`);
+                debugLog(`[IA] Clasificando: "${consulta}"`);
                 const response = await cliente.post("/chat/completions", {
                     model: modelo,
                     messages: [
@@ -366,10 +445,10 @@ Mensaje: "${consulta}"`
                 });
                 const resultado = JSON.parse(extraerTexto(response).replace(/```json|```/gi, "").trim());
                 const clasificacion = normalizarResultadoLLM(resultado);
-                debugLog(`[OmniRoute] Clasificación: ${clasificacion.intencion}`);
+                debugLog(`[IA] Clasificación: ${clasificacion.intencion}`);
                 return clasificacion;
             } catch (error) {
-                console.error(`[OmniRoute] Error clasificando: ${error.message}`);
+                console.error(`[IA] Error clasificando: ${error.message}`);
                 throw error;
             }
         };
@@ -418,7 +497,7 @@ Mensaje: "${consulta}"`
                 if (!esSolicitudPermitida(consulta)) {
                     return mensajeRechazoEstandar;
                 }
-                debugLog(`[OmniRoute] Generando respuesta: "${consulta}"`);
+                debugLog(`[IA] Generando respuesta: "${consulta}"`);
                 const infoCitas = citasActivas && citasActivas.length > 0
                     ? `\n\n[INFORMACIÓN DE CITAS ACTIVAS DEL PACIENTE]:\n` + citasActivas.map(c => `- Cita ID ${c.cita_id}: ${formatoCita(c)} (Estado: ${c.estado})`).join('\n')
                     : `\n\n[INFORMACIÓN DE CITAS ACTIVAS]: El paciente no tiene citas activas actualmente.`;
@@ -441,17 +520,17 @@ Responde con amabilidad pero con firmeza y concisión (máximo dos párrafos).${
                     ]
                 });
                 const texto = extraerTexto(response);
-                debugLog("[OmniRoute] Respuesta generada correctamente");
+                debugLog("[IA] Respuesta generada correctamente");
                 return texto;
             } catch (error) {
-                console.error(`[OmniRoute] Error generando respuesta: ${error.message}`);
+                console.error(`[IA] Error generando respuesta: ${error.message}`);
                 throw error;
             }
         };
                 const extraerFechaHora = async (consulta) => {
             try {
                 const ref = obtenerFechaHoraActualBogota();
-                debugLog(`[OmniRoute] Extrayendo fecha/hora para: "${consulta}" (ref: ${ref.fecha} ${ref.hora})`);
+                debugLog(`[IA] Extrayendo fecha/hora para: "${consulta}" (ref: ${ref.fecha} ${ref.hora})`);
                 const response = await cliente.post("/chat/completions", {
                     model: modelo,
                     messages: [
@@ -478,13 +557,13 @@ No agregues explicaciones ni markdown.`
                 }
                 return null;
             } catch (error) {
-                debugLog(`[OmniRoute] Error en extraerFechaHora: ${error.message}`);
+                debugLog(`[IA] Error en extraerFechaHora: ${error.message}`);
                 return null;
             }
         };
         return { clasificar, responder, extraerFechaHora };
     } catch (error) {
-        console.error("[OmniRoute] No disponible; se usará el clasificador local:", error.message);
+        console.error("[IA] No disponible; se usará el clasificador local:", error.message);
         return null;
     }
 }
@@ -589,6 +668,13 @@ async function iniciarWhatsApp({ query, db = conexion }) {
             });
 
             let listo = false;
+            // operativo: el cliente terminó de cargar y no está desconectado (guarda para cron y mensajes).
+            // listoDesdeSeg: instante (epoch s) desde el cual se aceptan mensajes; los anteriores son
+            // historial no leído y se ignoran para no provocar ráfagas de respuestas al arrancar.
+            let operativo = false;
+            let listoDesdeSeg = null;
+            let reinicios = 0;
+            let reiniciando = false;
             let temporizadorListo;
             const listoPromise = new Promise((resolve, reject) => {
                 temporizadorListo = setTimeout(() => {
@@ -622,37 +708,53 @@ async function iniciarWhatsApp({ query, db = conexion }) {
                 console.log("[WhatsApp] Autenticado correctamente; esperando que WhatsApp Web termine de cargar...");
             });
             client.on("ready", () => {
+                operativo = true;
+                reinicios = 0;
+                listoDesdeSeg = Math.floor(Date.now() / 1000) - TOLERANCIA_RELOJ_SEG;
                 if (cronIniciado) return;
                 cronIniciado = true;
                 console.log("[WhatsApp] Bot de WhatsApp listo y operando.");
-                cron.schedule("* * * * *", () => enviarRecordatorios({ client, query }).catch((error) => console.error("Error en recordatorios:", error.message)));
+                cron.schedule("* * * * *", () => {
+                    if (!operativo) return;
+                    enviarRecordatorios({ client, query }).catch((error) => console.error("Error en recordatorios:", error.message));
+                });
             });
             client.on("auth_failure", (mensaje) => console.error("[WhatsApp] Falló la autenticación:", mensaje));
             client.on("change_state", (estado) => console.log(`[WhatsApp] Estado cambiado: ${estado}`));
-            client.on("disconnected", (razon) => console.warn("[WhatsApp] Desconectado:", razon));
+            client.on("disconnected", async (razon) => {
+                operativo = false;
+                console.warn("[WhatsApp] Desconectado:", razon);
+                // Durante el arranque lo gestiona el bucle de reintentos; un LOGOUT requiere QR nuevo.
+                if (!listo || reiniciando || String(razon).toUpperCase() === "LOGOUT") return;
+                if (reinicios >= MAX_REINICIOS_CLIENTE) {
+                    console.error("[WhatsApp] Se alcanzó el máximo de reinicios automáticos; reinicia el servidor.");
+                    return;
+                }
+                reiniciando = true;
+                reinicios += 1;
+                try {
+                    await new Promise((resolve) => setTimeout(resolve, 5000));
+                    await client.destroy().catch(() => {});
+                    await client.initialize();
+                    console.log(`[WhatsApp] Cliente reiniciado tras desconexión (${reinicios}/${MAX_REINICIOS_CLIENTE}).`);
+                } catch (error) {
+                    console.error("[WhatsApp] No se pudo reiniciar el cliente:", error.message);
+                } finally {
+                    reiniciando = false;
+                }
+            });
             client.on("error", (error) => console.error("[WhatsApp] Error interno:", error.message));
 
             client.on("message", async (msg) => {
+                if (!operativo || listoDesdeSeg === null) return;
                 if (msg.fromMe || msg.type !== "chat" || !msg.body || !msg.body.trim()) return;
                 if (msg.from === "status@broadcast" || String(msg.from || "").endsWith("@g.us")) return;
-                const consulta = msg.body.trim();
-                debugLog(`Mensaje recibido de: ${msg.from} Contenido: ${msg.body}`);
-                try {
-                    // La vinculación explícita es el único flujo permitido antes de autenticar al remitente.
-                    if (!/^vincular\b/i.test(consulta)) {
-                        const lid = String(msg.from).endsWith("@lid") ? msg.from : null;
-                        const telefono = await obtenerTelefonoEntrante(client, msg);
-                        const paciente = await buscarPacienteRemitente(query, telefono, lid);
-                        if (!paciente) {
-                            await informarRemitenteNoRegistrado(query, msg, lid || msg.from);
-                            return;
-                        }
-                    }
-                    await procesarMensaje({ client, msg, consulta, query, db, clasificar: omniRoute?.clasificar, responder: omniRoute?.responder, extraerFechaHora: omniRoute?.extraerFechaHora });
-                } catch (error) {
-                    console.error("Error procesando mensaje de WhatsApp:", error.message);
-                    await msg.reply("Lo siento, ocurrió un error interno procesando tu solicitud. Escribe 0 para volver al menú principal.").catch(() => {});
+                if (Number(msg.timestamp) && Number(msg.timestamp) < listoDesdeSeg) {
+                    debugLog(`[WhatsApp] Mensaje histórico ignorado (de ${msg.from}).`);
+                    return;
                 }
+                debugLog(`Mensaje recibido de: ${msg.from}`);
+                await procesarMensajeEntrante({ client, msg, query, db, ia: omniRoute });
             });
 
             const initPromise = client.initialize();
@@ -682,15 +784,9 @@ async function iniciarWhatsApp({ query, db = conexion }) {
                 console.log("[WhatsApp] Reintentando inicialización en 4 segundos...");
                 await new Promise((resolve) => setTimeout(resolve, 4000));
             } else {
-                console.warn("[WhatsApp] Se agotaron los reintentos. Limpiando sesión corrupta automáticamente...");
-                try {
-                    if (fs.existsSync(sessionDir)) {
-                        fs.rmSync(sessionDir, { recursive: true, force: true });
-                        console.log("[WhatsApp] Carpeta .wwebjs_auth/session-clinicita eliminada por corrupción/timeout persistente.");
-                    }
-                } catch (rmErr) {
-                    console.error(`[WhatsApp] No se pudo limpiar la sesión automáticamente: ${rmErr.message}`);
-                }
+                // La sesión vinculada (.wwebjs_auth) NUNCA se borra automáticamente: un timeout por red
+                // lenta no implica sesión corrupta y borrarla obliga a escanear el QR de nuevo.
+                console.warn("[WhatsApp] Se agotaron los reintentos. La sesión local se conserva; reinicia el servidor cuando la red esté estable.");
             }
         }
     }
@@ -708,7 +804,7 @@ async function obtenerCitasActivas(query, telefonoObj) {
     try {
         const filas = await query(`
             SELECT c.cita_id, c.fecha_cita, c.hora_cita, c.estado, c.paciente_id,
-                   c.medico_id, p.nombre_completo AS paciente, p.telefono_whatsapp,
+                   c.medico_id, c.sede_id, p.nombre_completo AS paciente, p.telefono_whatsapp,
                    p.whatsapp_lid, m.especialidad
             FROM citas c
             JOIN pacientes p ON p.paciente_id = c.paciente_id
@@ -958,7 +1054,7 @@ async function resolverFechaHoraConFallback(consulta, extractorLLM) {
                 if (normHora) return { fecha: llmRes.fecha, hora: normHora };
             }
         } catch (err) {
-            debugLog(`[OmniRoute] Fallback extractor fecha/hora local: ${err.message}`);
+            debugLog(`[IA] Fallback extractor fecha/hora local: ${err.message}`);
         }
     }
     return local;
@@ -979,7 +1075,32 @@ async function ejecutarReprogramacionCita({ query, client, msg, chatKey, cita, f
     }
 
     const medicoId = cita?.medico_id;
+    let sedeNueva = cita?.sede_id ?? null;
     if (medicoId) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(fechaStr)) {
+            await msg.reply("La fecha ingresada no es válida. Usa el formato AAAA-MM-DD (por ejemplo: 2026-12-02 9:30) o escribe 0 para volver al menú.");
+            return false;
+        }
+
+        // El nuevo horario debe caer en una franja activa del médico (día, hora y slot válidos),
+        // igual que al agendar desde el portal.
+        if (!DEVELOPER_MODE) {
+            const franjas = await query(
+                `SELECT sede_id FROM horarios
+                 WHERE medico_id = ? AND activo = 1
+                   AND dia_semana = DAYOFWEEK(?) - 1
+                   AND ? >= hora_inicio AND ? < hora_fin
+                   AND MOD(TIME_TO_SEC(TIMEDIFF(?, hora_inicio)), duracion_slot * 60) = 0
+                 LIMIT 1`,
+                [medicoId, fechaStr, horaNorm, horaNorm, horaNorm]
+            );
+            if (!franjas.length) {
+                await msg.reply("El especialista no atiende en ese día u hora. Indica otra fecha u hora dentro de su horario (ejemplo: 2026-12-02 9:30) o escribe 0 para volver.");
+                return false;
+            }
+            sedeNueva = franjas[0].sede_id;
+        }
+
         const solapadas = await query(
             "SELECT cita_id FROM citas WHERE medico_id = ? AND fecha_cita = ? AND hora_cita = ? AND estado IN ('Pendiente', 'Confirmada') AND cita_id != ?",
             [medicoId, fechaStr, horaNorm, cita.cita_id]
@@ -988,14 +1109,25 @@ async function ejecutarReprogramacionCita({ query, client, msg, chatKey, cita, f
             await msg.reply("El especialista ya tiene una cita asignada en ese horario. Por favor indica otra fecha u hora (ejemplo: 2026-11-17 10:30) o escribe 0 para volver.");
             return false;
         }
+        const ofertas = await query(
+            "SELECT oferta_id FROM lista_espera_ofertas WHERE medico_id = ? AND fecha_cita = ? AND hora_cita = ? AND estado = 'Pendiente' AND vence_en > NOW() LIMIT 1",
+            [medicoId, fechaStr, horaNorm]
+        );
+        if (ofertas.length > 0) {
+            await msg.reply("Ese horario está reservado temporalmente para otro paciente. Indica otra fecha u hora o escribe 0 para volver.");
+            return false;
+        }
     }
 
     const resReprog = await query(
-        "UPDATE citas SET fecha_cita = ?, hora_cita = ?, motivo = LEFT(CONCAT(COALESCE(motivo, ''), ' | Reprogramada por WhatsApp'), 255) WHERE cita_id = ? AND estado IN ('Pendiente', 'Confirmada')",
-        [fechaStr, horaNorm, cita.cita_id]
+        "UPDATE citas SET fecha_cita = ?, hora_cita = ?, sede_id = ?, motivo = LEFT(CONCAT(COALESCE(motivo, ''), ' | Reprogramada por WhatsApp'), 255) WHERE cita_id = ? AND estado IN ('Pendiente', 'Confirmada')",
+        [fechaStr, horaNorm, sedeNueva, cita.cita_id]
     );
 
     if (resReprog.affectedRows > 0) {
+        // La cita cambió de fecha: el recordatorio debe volver a evaluarse desde cero.
+        await query("UPDATE citas SET recordatorio_enviado = 0 WHERE cita_id = ?", [cita.cita_id]);
+        await query("UPDATE recordatorios SET estado_entrega = 'Pendiente', fecha_envio = NULL, intentos = 0, canal_envio = 'WhatsApp' WHERE cita_id = ?", [cita.cita_id]);
         await reasignarCupoListaEspera(conexion, cita, client).catch(err => console.error("[ListaEspera] Error en reasignación:", err.message));
         await msg.reply(`¡Cita reprogramada exitosamente para el ${fechaStr} a las ${horaNorm}!`);
         await guardarConversacion(query, chatKey, { paso: "menu_principal" });
@@ -1556,21 +1688,31 @@ async function procesarMensaje({ client, msg, consulta, query, db = conexion, cl
             return;
         }
 
+        // La lista de citas se guardó hasta 4 h antes: el UPDATE solo actúa si la cita sigue activa,
+        // para no revivir una cita cancelada ni cancelar una ya atendida.
         if (consulta === "1") {
-            await query("UPDATE citas SET estado = 'Confirmada' WHERE cita_id = ?", [contexto.citaId]);
-            await query("UPDATE recordatorios SET respuesta_paciente = 1, estado_entrega = 'Entregado' WHERE cita_id = ?", [contexto.citaId]);
+            const res = await query("UPDATE citas SET estado = 'Confirmada' WHERE cita_id = ? AND estado IN ('Pendiente', 'Confirmada')", [contexto.citaId]);
             await guardarConversacion(query, chatKey, { paso: "menu_principal" });
-            await msg.reply("¡Cita confirmada exitosamente! Gracias por usar CliniCita.");
+            if (res.affectedRows > 0) {
+                await query("UPDATE recordatorios SET respuesta_paciente = 1, estado_entrega = 'Entregado' WHERE cita_id = ?", [contexto.citaId]);
+                await msg.reply("¡Cita confirmada exitosamente! Gracias por usar CliniCita.");
+            } else {
+                await msg.reply("Esa cita ya no se encuentra activa, por lo que no se pudo confirmar.");
+            }
             await mostrarMenuPrincipal(msg);
             return;
         }
 
         if (consulta === "2") {
-            await query("UPDATE citas SET estado = 'Cancelada' WHERE cita_id = ?", [contexto.citaId]);
-            await query("UPDATE recordatorios SET respuesta_paciente = 0, estado_entrega = 'Entregado' WHERE cita_id = ?", [contexto.citaId]);
-            await reasignarCupoListaEspera(conexion, contexto.citaData, client);
+            const res = await query("UPDATE citas SET estado = 'Cancelada' WHERE cita_id = ? AND estado IN ('Pendiente', 'Confirmada')", [contexto.citaId]);
             await guardarConversacion(query, chatKey, { paso: "menu_principal" });
-            await msg.reply(`Hola ${contexto.citaData.paciente}, tu cita fue cancelada correctamente.`);
+            if (res.affectedRows > 0) {
+                await query("UPDATE recordatorios SET respuesta_paciente = 0, estado_entrega = 'Entregado' WHERE cita_id = ?", [contexto.citaId]);
+                await reasignarCupoListaEspera(conexion, contexto.citaData, client);
+                await msg.reply(`Hola ${contexto.citaData.paciente}, tu cita fue cancelada correctamente.`);
+            } else {
+                await msg.reply("Esa cita ya no se encuentra activa, por lo que no se pudo cancelar.");
+            }
             await mostrarMenuPrincipal(msg);
             return;
         }
@@ -1661,23 +1803,45 @@ async function obtenerNivelRiesgo(pacienteId) {
     }
 }
 
-async function enviarRecordatorios({ client, query }) {
+// Evita que dos corridas del cron se solapen (un SMS/WhatsApp lento no debe duplicar envíos).
+let recordatoriosEnCurso = false;
+
+async function enviarRecordatorios(args) {
+    if (recordatoriosEnCurso) return;
+    recordatoriosEnCurso = true;
+    try {
+        await procesarRecordatorios(args);
+    } finally {
+        recordatoriosEnCurso = false;
+    }
+}
+
+async function procesarRecordatorios({ client, query }) {
     await limpiarSesionesExpiradas(query).catch(err =>
         console.error("[WhatsApp] Error limpiando sesiones expiradas:", err.message)
     );
 
+    // Un recordatorio fallido se reintenta como máximo MAX_INTENTOS_RECORDATORIO veces y con una
+    // espera mínima entre intentos. recordatorios puede tener varias filas por cita, por eso se agrega.
     const citas = await query(`
         SELECT c.cita_id,
                c.paciente_id,
                DATE_FORMAT(c.fecha_cita, '%Y-%m-%d') AS fecha_cita,
                TIME_FORMAT(c.hora_cita, '%H:%i:%s') AS hora_cita,
-               p.nombre_completo AS paciente, p.telefono_whatsapp
+               p.nombre_completo AS paciente, p.telefono_whatsapp,
+               COALESCE(r.intentos, 0) AS intentos, r.canal_envio
         FROM citas c
         JOIN pacientes p ON p.paciente_id = c.paciente_id
+        LEFT JOIN (
+            SELECT cita_id, MAX(intentos) AS intentos, MAX(ultimo_intento) AS ultimo_intento, MAX(canal_envio) AS canal_envio
+            FROM recordatorios GROUP BY cita_id
+        ) r ON r.cita_id = c.cita_id
         WHERE TIMESTAMP(c.fecha_cita, c.hora_cita) BETWEEN NOW() AND DATE_ADD(NOW(), INTERVAL 24 HOUR)
           AND c.estado IN ('Pendiente', 'Confirmada')
           AND c.recordatorio_enviado = 0
-    `);
+          AND COALESCE(r.intentos, 0) < ?
+          AND (r.ultimo_intento IS NULL OR r.ultimo_intento <= DATE_SUB(NOW(), INTERVAL ? MINUTE))
+    `, [MAX_INTENTOS_RECORDATORIO, ESPERA_REINTENTO_RECORDATORIO_MIN]);
 
     for (const cita of citas) {
         const telefono = limpiarTelefono(cita.telefono_whatsapp);
@@ -1702,9 +1866,12 @@ async function enviarRecordatorios({ client, query }) {
             mensaje: mensajeBase
         });
 
-        // Canal 2: SMS simulado (solo para alto riesgo)
+        // Canal 2: SMS (solo alto riesgo) y UNA sola vez por cita: canal_envio = 'WhatsApp+SMS' lo registra,
+        // así un reintento de WhatsApp no vuelve a enviar el SMS.
+        const smsYaEnviado = cita.canal_envio === "WhatsApp+SMS";
+        let smsEnviadoAhora = false;
         let enviadoSMS = true;
-        if (esAltoRiesgo) {
+        if (esAltoRiesgo && !smsYaEnviado) {
             const mensajeSMS = `[ALTO RIESGO] ${mensajeBase} Prioridad: ${nivelRiesgo}.`;
             const resultadoSMS = await enviarSMS({
                 pacienteId: cita.paciente_id,
@@ -1713,16 +1880,25 @@ async function enviarRecordatorios({ client, query }) {
                 mensaje: mensajeSMS
             });
             enviadoSMS = resultadoSMS.enviado;
+            smsEnviadoAhora = resultadoSMS.enviado;
             console.log(`[Recordatorio] Paciente ${cita.paciente} (${cita.paciente_id}) - Riesgo: ${nivelRiesgo} - Doble canal: WhatsApp + SMS (${resultadoSMS.proveedor})`);
+        } else if (esAltoRiesgo) {
+            console.log(`[Recordatorio] Paciente ${cita.paciente} (${cita.paciente_id}) - SMS ya enviado antes; se reintenta solo WhatsApp`);
         } else {
             console.log(`[Recordatorio] Paciente ${cita.paciente} (${cita.paciente_id}) - Riesgo: ${nivelRiesgo} - Canal único: WhatsApp`);
         }
 
         const exitoGeneral = enviadoWhatsApp && enviadoSMS;
+        const canalSMSRegistrado = smsYaEnviado || smsEnviadoAhora;
 
         if (!exitoGeneral) {
             await asegurarRecordatorio(query, cita.cita_id);
-            await query("UPDATE recordatorios SET fecha_envio = NOW(), estado_entrega = 'Fallido' WHERE cita_id = ?", [cita.cita_id]);
+            await query(
+                `UPDATE recordatorios SET fecha_envio = NOW(), estado_entrega = 'Fallido', intentos = intentos + 1, ultimo_intento = NOW(),
+                        canal_envio = IF(?, 'WhatsApp+SMS', canal_envio)
+                 WHERE cita_id = ?`,
+                [canalSMSRegistrado ? 1 : 0, cita.cita_id]
+            );
             continue;
         }
 
@@ -1730,8 +1906,8 @@ async function enviarRecordatorios({ client, query }) {
         await asegurarRecordatorio(query, cita.cita_id);
 
         // Registrar ambos canales en la tabla recordatorios
-        const canalEnvio = esAltoRiesgo ? "WhatsApp+SMS" : "WhatsApp";
-        await query("UPDATE recordatorios SET fecha_envio = NOW(), estado_entrega = 'Enviado', canal_envio = ? WHERE cita_id = ?", [canalEnvio, cita.cita_id]);
+        const canalEnvio = esAltoRiesgo || canalSMSRegistrado ? "WhatsApp+SMS" : "WhatsApp";
+        await query("UPDATE recordatorios SET fecha_envio = NOW(), estado_entrega = 'Enviado', intentos = intentos + 1, ultimo_intento = NOW(), canal_envio = ? WHERE cita_id = ?", [canalEnvio, cita.cita_id]);
 
         // Registrar autorización para respuesta a este recordatorio
         const telLimpio = limpiarTelefonoParaValidacion(telefono);

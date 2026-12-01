@@ -6,6 +6,8 @@ const { promisify } = require("node:util");
 
 const TTL_OFERTA_MINUTOS = Math.max(5, Number(process.env.LISTA_ESPERA_TTL_MINUTOS) || 30);
 const CLINIC_TIMEZONE = process.env.CLINIC_TIMEZONE || "America/Bogota";
+// Score de no-show (0-100) que se asume para quien aún no tiene riesgo calculado.
+const SCORE_NO_SHOW_NEUTRO = 50;
 
 function consultar(db, sql, params = []) {
     return new Promise((resolve, reject) => {
@@ -133,6 +135,10 @@ async function reasignarCupoListaEspera(db, cita, client = null) {
                 FROM lista_espera le
                 JOIN pacientes p ON p.paciente_id = le.paciente_id
                 LEFT JOIN sedes s ON s.sede_id = ?
+                -- Riesgo de inasistencia calculado por el ml-service (una fila por paciente; si falta, se usa un valor neutro).
+                LEFT JOIN (
+                    SELECT paciente_id, MAX(score) AS score FROM paciente_riesgo_no_show GROUP BY paciente_id
+                ) pr ON pr.paciente_id = le.paciente_id
                 WHERE le.estado_espera = 'Activo'
                   AND (le.especialidad_requerida IS NULL OR le.especialidad_requerida = ?)
                   AND (le.sede_id IS NULL OR le.sede_id = ?)
@@ -156,7 +162,11 @@ async function reasignarCupoListaEspera(db, cita, client = null) {
                         AND anterior.hora_cita = ?
                         AND anterior.estado IN ('Rechazada', 'Expirada', 'Cancelada')
                   )
-                ORDER BY FIELD(le.prioridad, 'Alta', 'Media', 'Baja'), le.fecha_inscripcion, le.espera_id
+                -- 1) prioridad clínica, 2) mayor probabilidad de asistencia (menor score de no-show),
+                -- 3) antigüedad en la lista como desempate final.
+                ORDER BY FIELD(le.prioridad, 'Alta', 'Media', 'Baja'),
+                         COALESCE(pr.score, ${SCORE_NO_SHOW_NEUTRO}) ASC,
+                         le.fecha_inscripcion, le.espera_id
                 LIMIT 1 FOR UPDATE
             `, [cita.sede_id || null, especialidad, cita.sede_id || null, cita.medico_id, fecha, fecha, hora, hora, cita.medico_id, fecha, hora]);
             if (!candidatos.length) return null;

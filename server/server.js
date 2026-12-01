@@ -424,12 +424,6 @@ app.use(cors({
     origin: process.env.CORS_ORIGIN || "http://localhost:3000",
     credentials: true
 }));
-console.log("DEBUG: cors middleware registered");
-app.use((req, res, next) => {
-    console.log("DEBUG: cors middleware hit for:", req.path);
-    next();
-});
-
 // Rate limiting
 const authLimiter = rateLimit({
     windowMs: 15 * 60 * 1000, // 15 minutos
@@ -447,14 +441,6 @@ const apiLimiter = rateLimit({
 });
 
 app.use(express.json());
-console.log("DEBUG: express.json middleware registered");
-const fs = require('fs');
-try {
-    fs.writeFileSync(path.join(__dirname, 'startup.log'), `STARTUP: ${__dirname}\n`);
-    console.log("DEBUG: startup.log written to:", path.join(__dirname, 'startup.log'));
-} catch (e) {
-    console.error("DEBUG: startup file write error:", e);
-}
 // El panel local usa Tailwind por CDN y JavaScript inline para pruebas manuales.
 app.use("/test-panel.html", (req, res, next) => {
     res.setHeader(
@@ -467,18 +453,8 @@ app.use("/test-panel.html", (req, res, next) => {
     );
     next();
 });
-app.use(express.static(path.join(__dirname, "..", "public"), (req, res, next) => {
-    console.log("DEBUG: express.static middleware hit for:", req.path);
-    next();
-}));
+app.use(express.static(path.join(__dirname, "..", "public")));
 app.use("/api", apiLimiter, (req, res, next) => {
-    const fs = require('fs');
-    try {
-        fs.appendFileSync(path.join(__dirname, 'debug.log'), `MIDDLEWARE: ${req.path} ${req.originalUrl}\n`);
-    } catch (e) {
-        console.error('File write error:', e);
-    }
-    console.log("DEBUG: /api middleware hit for:", req.path);
     res.set("Cache-Control", "no-store");
     next();
 });
@@ -519,8 +495,11 @@ app.post("/api/auth/login", async (req, res) => {
 
 app.post("/api/auth/registro", async (req, res) => {
     const { nombres, apellidos, correo, clave, documento, telefono, habeas } = req.body;
-    if (!nombres || !apellidos || !correo || !clave || !documento || !telefono || !habeas) {
+    if (!nombres || !apellidos || !correo || !clave || !documento || !telefono) {
         return res.status(400).json({ mensaje: "Completa todos los campos obligatorios" });
+    }
+    if (!aceptoHabeas(habeas)) {
+        return res.status(400).json({ mensaje: "Debes aceptar el tratamiento de datos personales (Ley 1581 de 2012)" });
     }
 
     try {
@@ -624,6 +603,36 @@ app.get("/api/horarios", requireAuth, requireRole("paciente", "recepcionista", "
     }
 });
 
+// El checkbox de registro.html viaja como FormData: marcado => "on"; sin marcar => el campo no existe.
+// Por eso solo se aceptan valores afirmativos explícitos ("false", "off", "0" o vacío NO cuentan).
+const VALORES_HABEAS_ACEPTADO = new Set(["on", "true", "1", "si", "sí"]);
+function aceptoHabeas(valor) {
+    if (valor === true || valor === 1) return true;
+    return typeof valor === "string" && VALORES_HABEAS_ACEPTADO.has(valor.trim().toLowerCase());
+}
+
+// Serializa las reservas de un mismo médico sin cambiar el esquema: bloquea su fila en `medicos`
+// durante la transacción, de modo que la verificación de choque y el INSERT no se intercalen con
+// otra reserva concurrente (antes dos peticiones simultáneas podían crear la misma hora dos veces).
+async function conBloqueoDeMedico(medicoId, trabajo) {
+    const conexionTx = await new Promise((resolve, reject) => {
+        conexion.getConnection((error, tx) => (error ? reject(error) : resolve(tx)));
+    });
+    const queryTx = promisify(conexionTx.query).bind(conexionTx);
+    try {
+        await promisify(conexionTx.beginTransaction).bind(conexionTx)();
+        await queryTx("SELECT medico_id FROM medicos WHERE medico_id = ? FOR UPDATE", [medicoId]);
+        const resultado = await trabajo(queryTx);
+        await promisify(conexionTx.commit).bind(conexionTx)();
+        return resultado;
+    } catch (error) {
+        await promisify(conexionTx.rollback).bind(conexionTx)().catch(() => {});
+        throw error;
+    } finally {
+        conexionTx.release();
+    }
+}
+
 // Devuelve la franja de atención (con su sede) que cubre esa hora, o null si el médico no atiende.
 // Es la misma regla que ya usa POST /api/citas/admin: dentro de una franja activa y alineada al slot.
 async function franjaDelMedico(medicoId, fecha, hora, sedeId = null) {
@@ -668,27 +677,31 @@ app.post("/api/citas", requireAuth, requireRole("paciente"), async (req, res) =>
         const franja = await franjaDelMedico(medico_id, fecha, hora, sede_id ? Number(sede_id) : null);
         if (!franja) return res.status(400).json({ mensaje: "El médico no atiende en ese día u hora" });
 
-        const conflictos = await query(
-            "SELECT cita_id FROM citas WHERE medico_id = ? AND fecha_cita = ? AND hora_cita = ? AND estado NOT IN ('Cancelada', 'No-Asistio')",
-            [medico_id, fecha, hora]
-        );
-        if (conflictos.length) return res.status(409).json({ mensaje: "Ese horario ya está ocupado" });
-        const ofertaActiva = await query(
-            "SELECT oferta_id FROM lista_espera_ofertas WHERE medico_id = ? AND fecha_cita = ? AND hora_cita = ? AND estado = 'Pendiente' AND vence_en > NOW() LIMIT 1",
-            [medico_id, fecha, hora]
-        );
-        if (ofertaActiva.length) return res.status(409).json({ mensaje: "Ese horario está reservado temporalmente para una oferta de lista de espera" });
+        const resultado = await conBloqueoDeMedico(medico_id, async (consultaTx) => {
+            const conflictos = await consultaTx(
+                "SELECT cita_id FROM citas WHERE medico_id = ? AND fecha_cita = ? AND hora_cita = ? AND estado NOT IN ('Cancelada', 'No-Asistio')",
+                [medico_id, fecha, hora]
+            );
+            if (conflictos.length) return { status: 409, mensaje: "Ese horario ya está ocupado" };
+            const ofertaActiva = await consultaTx(
+                "SELECT oferta_id FROM lista_espera_ofertas WHERE medico_id = ? AND fecha_cita = ? AND hora_cita = ? AND estado = 'Pendiente' AND vence_en > NOW() LIMIT 1",
+                [medico_id, fecha, hora]
+            );
+            if (ofertaActiva.length) return { status: 409, mensaje: "Ese horario está reservado temporalmente para una oferta de lista de espera" };
 
-        const cita = await query(
-            "INSERT INTO citas (paciente_id, medico_id, sede_id, fecha_cita, hora_cita, motivo) VALUES (?, ?, ?, ?, ?, ?)",
-            [pacienteId, medico_id, franja.sede_id, fecha, hora, motivo?.trim() || null]
-        );
-        await query(`
-            INSERT INTO recordatorios (cita_id, canal_envio, estado_entrega)
-            SELECT ?, 'WhatsApp', 'Pendiente'
-            WHERE NOT EXISTS (SELECT 1 FROM recordatorios WHERE cita_id = ?)
-        `, [cita.insertId, cita.insertId]);
-        res.status(201).json({ mensaje: "Cita solicitada correctamente", cita_id: cita.insertId });
+            const cita = await consultaTx(
+                "INSERT INTO citas (paciente_id, medico_id, sede_id, fecha_cita, hora_cita, motivo) VALUES (?, ?, ?, ?, ?, ?)",
+                [pacienteId, medico_id, franja.sede_id, fecha, hora, motivo?.trim() || null]
+            );
+            await consultaTx(`
+                INSERT INTO recordatorios (cita_id, canal_envio, estado_entrega)
+                SELECT ?, 'WhatsApp', 'Pendiente'
+                WHERE NOT EXISTS (SELECT 1 FROM recordatorios WHERE cita_id = ?)
+            `, [cita.insertId, cita.insertId]);
+            return { status: 201, cita_id: cita.insertId };
+        });
+        if (resultado.status !== 201) return res.status(resultado.status).json({ mensaje: resultado.mensaje });
+        res.status(201).json({ mensaje: "Cita solicitada correctamente", cita_id: resultado.cita_id });
     } catch (error) {
         console.error("Error al agendar cita:", error.message);
         res.status(500).json({ mensaje: "No fue posible agendar la cita" });
@@ -719,13 +732,21 @@ app.delete("/api/citas/:id", requireAuth, requireRole("paciente"), async (req, r
         if (!pacienteId) return res.status(400).json({ mensaje: "El usuario no está asociado a un paciente" });
         
         const citaInfo = await query(`
-            SELECT c.cita_id, c.medico_id, c.sede_id, c.fecha_cita, c.hora_cita, m.especialidad
+            SELECT c.cita_id, c.medico_id, c.sede_id, c.fecha_cita, c.hora_cita, c.estado, m.especialidad
             FROM citas c JOIN medicos m ON m.medico_id = c.medico_id
             WHERE c.cita_id = ? AND c.paciente_id = ?
         `, [req.params.id, pacienteId]);
         if (!citaInfo.length) return res.status(404).json({ mensaje: "Cita no encontrada o no pertenece al paciente" });
 
-        await query("UPDATE citas SET estado = 'Cancelada' WHERE cita_id = ?", [req.params.id]);
+        // Solo se cancelan citas activas: cancelar dos veces (o una ya atendida) no debe repetir efectos
+        // como la reasignación del cupo a la lista de espera.
+        const cancelacion = await query(
+            "UPDATE citas SET estado = 'Cancelada' WHERE cita_id = ? AND estado IN ('Pendiente', 'Confirmada')",
+            [req.params.id]
+        );
+        if (!cancelacion.affectedRows) {
+            return res.status(409).json({ mensaje: `La cita ya no está activa (estado: ${citaInfo[0].estado})` });
+        }
         await reasignarCupoListaEspera(conexion, citaInfo[0], whatsappClient);
         res.json({ mensaje: "Cita cancelada correctamente" });
     } catch (error) {
@@ -749,10 +770,12 @@ app.delete("/api/citas/:id", requireAuth, requireRole("paciente"), async (req, r
 // Express evalúa las rutas en orden: si esta va antes, "me" se toma como si fuera un
 // estado y /me/count responde 400 "Estado no válido".
 
-app.get("/api/lista-espera/:estado/count", requireAuth, requireRole("paciente"), async (req, res) => {
+app.get("/api/lista-espera/:estado/count", requireAuth, requireRole("paciente"), async (req, res, next) => {
     // Estados de la tabla lista_espera (ENUM estado_espera), no los de las citas.
     const estadosValidos = ["Activo", "Ofertado", "Asignado", "Expirado", "Cancelado"];
     const estado = req.params.estado;
+    // "me" no es un estado: /api/lista-espera/me/count se declara más abajo y debe atenderlo.
+    if (estado === "me") return next();
     if (!estadosValidos.includes(estado)) return res.status(400).json({ mensaje: "Estado no válido" });
 
     try {
@@ -1456,27 +1479,30 @@ app.put("/api/citas/:id/reprogramar", requireAuth, requireRole("paciente"), vali
         const franja = await franjaDelMedico(medicoId, fecha, hora, sede_id ?? null);
         if (!franja) return res.status(400).json({ mensaje: "El médico no atiende en ese día u hora" });
 
-        // Verificar conflicto de horario
-        const conflictos = await query(
-            "SELECT cita_id FROM citas WHERE medico_id = ? AND fecha_cita = ? AND hora_cita = ? AND estado NOT IN ('Cancelada', 'No-Asistio') AND cita_id <> ?",
-            [medicoId, fecha, hora, id]
-        );
-        if (conflictos.length) return res.status(409).json({ mensaje: "Ese horario ya está ocupado para el médico seleccionado" });
-        const ofertaActiva = await query(
-            "SELECT oferta_id FROM lista_espera_ofertas WHERE medico_id = ? AND fecha_cita = ? AND hora_cita = ? AND estado = 'Pendiente' AND vence_en > NOW() LIMIT 1",
-            [medicoId, fecha, `${hora}:00`]
-        );
-        if (ofertaActiva.length) return res.status(409).json({ mensaje: "Ese horario está reservado temporalmente para una oferta de lista de espera" });
+        // Verificar conflicto de horario y actualizar de forma atómica (bloqueo por médico).
+        const resultado = await conBloqueoDeMedico(medicoId, async (consultaTx) => {
+            const conflictos = await consultaTx(
+                "SELECT cita_id FROM citas WHERE medico_id = ? AND fecha_cita = ? AND hora_cita = ? AND estado NOT IN ('Cancelada', 'No-Asistio') AND cita_id <> ?",
+                [medicoId, fecha, hora, id]
+            );
+            if (conflictos.length) return { status: 409, mensaje: "Ese horario ya está ocupado para el médico seleccionado" };
+            const ofertaActiva = await consultaTx(
+                "SELECT oferta_id FROM lista_espera_ofertas WHERE medico_id = ? AND fecha_cita = ? AND hora_cita = ? AND estado = 'Pendiente' AND vence_en > NOW() LIMIT 1",
+                [medicoId, fecha, `${hora}:00`]
+            );
+            if (ofertaActiva.length) return { status: 409, mensaje: "Ese horario está reservado temporalmente para una oferta de lista de espera" };
 
-        // Actualizar cita
-        await query(
-            `UPDATE citas SET medico_id = ?, sede_id = ?, fecha_cita = ?, hora_cita = ?, motivo = LEFT(CONCAT(COALESCE(motivo, ''), ' | Reprogramada: ', ?, ' - ', ?), 255) WHERE cita_id = ?`,
-            [medicoId, franja.sede_id, fecha, hora, motivo_cambio, observaciones || "", id]
-        );
+            await consultaTx(
+                `UPDATE citas SET medico_id = ?, sede_id = ?, fecha_cita = ?, hora_cita = ?, motivo = LEFT(CONCAT(COALESCE(motivo, ''), ' | Reprogramada: ', ?, ' - ', ?), 255) WHERE cita_id = ?`,
+                [medicoId, franja.sede_id, fecha, hora, motivo_cambio, observaciones || "", id]
+            );
+            return { status: 200 };
+        });
+        if (resultado.status !== 200) return res.status(resultado.status).json({ mensaje: resultado.mensaje });
 
         // Resetear recordatorio
         await query("UPDATE citas SET recordatorio_enviado = 0 WHERE cita_id = ?", [id]);
-        await query("UPDATE recordatorios SET estado_entrega = 'Pendiente', fecha_envio = NULL WHERE cita_id = ?", [id]);
+        await query("UPDATE recordatorios SET estado_entrega = 'Pendiente', fecha_envio = NULL, intentos = 0, canal_envio = 'WhatsApp' WHERE cita_id = ?", [id]);
 
         // Liberar el horario anterior reasignando a lista de espera
         await reasignarCupoListaEspera(conexion, cita[0], whatsappClient);
@@ -1664,7 +1690,7 @@ app.put("/api/citas/admin/:id", requireAuth, requireRole("recepcionista", "admin
         await query(`UPDATE citas SET ${campos.join(", ")} WHERE cita_id = ?`, valores);
         if (fecha || hora) {
             await query("UPDATE citas SET recordatorio_enviado = 0 WHERE cita_id = ?", [id]);
-            await query("UPDATE recordatorios SET estado_entrega = 'Pendiente', fecha_envio = NULL WHERE cita_id = ?", [id]);
+            await query("UPDATE recordatorios SET estado_entrega = 'Pendiente', fecha_envio = NULL, intentos = 0, canal_envio = 'WhatsApp' WHERE cita_id = ?", [id]);
         }
 
         const cambioSlot = (medico_id && Number(medico_id) !== Number(anterior.medico_id))
@@ -1984,7 +2010,13 @@ app.put("/api/citas/:id/estado", requireAuth, requireRole("medico", "recepcionis
         const estadosValidos = ["Confirmada", "Completada", "No-Asistio"];
         if (!estadosValidos.includes(estado)) return res.status(400).json({ mensaje: "Estado no válido" });
 
-        await query("UPDATE citas SET estado = ? WHERE cita_id = ?", [estado, id]);
+        // Una cita cancelada no se reabre desde aquí: su horario pudo haberse liberado o reasignado.
+        const cambio = await query("UPDATE citas SET estado = ? WHERE cita_id = ? AND estado <> 'Cancelada'", [estado, id]);
+        if (!cambio.affectedRows) {
+            const existente = await query("SELECT estado FROM citas WHERE cita_id = ?", [id]);
+            if (!existente.length) return res.status(404).json({ mensaje: "Cita no encontrada" });
+            return res.status(409).json({ mensaje: "No se puede modificar una cita cancelada" });
+        }
         res.json({ mensaje: `Cita marcada como ${estado}` });
     } catch (error) {
         console.error("Error cambiando estado de cita:", error.message);
@@ -2058,17 +2090,10 @@ app.post("/api/pacientes/riesgo/recalcular-todos", requireAuth, requireRole("adm
     }
 });
 
-console.log("DEBUG: Registering test route...");
-console.log("DEBUG: ML_SERVICE_URL =", ML_SERVICE_URL);
-console.log("DEBUG: mlClient baseURL =", require("./services/ml-client").mlClient.client.defaults.baseURL);
-// TEST ROUTE - para verificar registro de rutas
+// Ruta de salud mínima (la usa test_server.js): no escribe en disco ni expone rutas del servidor.
 app.get("/api/test", (req, res) => {
-    const fs = require('fs');
-    fs.appendFileSync('debug.log', `HIT: ${req.path} ${req.originalUrl}\n`);
-    console.log("DEBUG: /api/test HIT! Path:", req.path, "OriginalUrl:", req.originalUrl);
-    res.json({ mensaje: "Test route works - SIMPLE", test: true, cwd: process.cwd() });
+    res.json({ mensaje: "Servicio operativo", test: true });
 });
-console.log("DEBUG: Test route registered");
 
 initializeAuth()
     .then(() => migrar({ query }))
@@ -2164,24 +2189,28 @@ app.post("/api/citas/admin", requireAuth, requireRole("recepcionista", "administ
         }
         const sedeId = franjas[0].sede_id;
 
-        const conflictos = await query(
-            "SELECT cita_id FROM citas WHERE medico_id = ? AND fecha_cita = ? AND hora_cita = ? AND estado NOT IN ('Cancelada', 'No-Asistio')",
-            [medico_id, fecha, horaSQL]
-        );
-        if (conflictos.length) return res.status(409).json({ mensaje: "Ese horario ya está ocupado" });
-        const ofertaActiva = await query(
-            "SELECT oferta_id FROM lista_espera_ofertas WHERE medico_id = ? AND fecha_cita = ? AND hora_cita = ? AND estado = 'Pendiente' AND vence_en > NOW() LIMIT 1",
-            [medico_id, fecha, horaSQL]
-        );
-        if (ofertaActiva.length) return res.status(409).json({ mensaje: "Ese horario está reservado temporalmente para una oferta de lista de espera" });
+        const resultado = await conBloqueoDeMedico(medico_id, async (consultaTx) => {
+            const conflictos = await consultaTx(
+                "SELECT cita_id FROM citas WHERE medico_id = ? AND fecha_cita = ? AND hora_cita = ? AND estado NOT IN ('Cancelada', 'No-Asistio')",
+                [medico_id, fecha, horaSQL]
+            );
+            if (conflictos.length) return { status: 409, mensaje: "Ese horario ya está ocupado" };
+            const ofertaActiva = await consultaTx(
+                "SELECT oferta_id FROM lista_espera_ofertas WHERE medico_id = ? AND fecha_cita = ? AND hora_cita = ? AND estado = 'Pendiente' AND vence_en > NOW() LIMIT 1",
+                [medico_id, fecha, horaSQL]
+            );
+            if (ofertaActiva.length) return { status: 409, mensaje: "Ese horario está reservado temporalmente para una oferta de lista de espera" };
 
-        // El trigger trg_crear_recordatorio ya crea el recordatorio de WhatsApp pendiente.
-        const cita = await query(
-            "INSERT INTO citas (paciente_id, medico_id, sede_id, fecha_cita, hora_cita, motivo) VALUES (?, ?, ?, ?, ?, ?)",
-            [paciente_id, medico_id, sedeId, fecha, horaSQL, motivo || null]
-        );
+            // El trigger trg_crear_recordatorio ya crea el recordatorio de WhatsApp pendiente.
+            const cita = await consultaTx(
+                "INSERT INTO citas (paciente_id, medico_id, sede_id, fecha_cita, hora_cita, motivo) VALUES (?, ?, ?, ?, ?, ?)",
+                [paciente_id, medico_id, sedeId, fecha, horaSQL, motivo || null]
+            );
+            return { status: 201, cita_id: cita.insertId };
+        });
+        if (resultado.status !== 201) return res.status(resultado.status).json({ mensaje: resultado.mensaje });
 
-        res.status(201).json({ mensaje: "Cita agendada correctamente", cita_id: cita.insertId });
+        res.status(201).json({ mensaje: "Cita agendada correctamente", cita_id: resultado.cita_id });
     } catch (error) {
         if (error.sqlState === "45000") {
             return res.status(400).json({ mensaje: error.sqlMessage || "El médico no atiende en ese horario" });
