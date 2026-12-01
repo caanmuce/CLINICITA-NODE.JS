@@ -538,9 +538,9 @@ app.get("/api/especialidades", requireAuth, requireRole("paciente", "recepcionis
 
 app.get("/api/medicos", requireAuth, requireRole("paciente", "recepcionista", "administrador"), async (req, res) => {
     const filtros = [];
-    let sql = "SELECT medico_id, nombre_completo, especialidad FROM medicos";
+    let sql = "SELECT medico_id, nombre_completo, especialidad FROM medicos WHERE activo = 1";
     if (req.query.especialidad) {
-        sql += " WHERE especialidad = ?";
+        sql += " AND especialidad = ?";
         filtros.push(req.query.especialidad);
     }
     sql += " ORDER BY nombre_completo";
