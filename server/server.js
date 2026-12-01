@@ -22,6 +22,8 @@ const { migrar } = require("./rutas/migraciones");
 const { registrarRutasAdmin } = require("./rutas/admin");
 const { calcularHorariosLibres } = require("./rutas/horarios");
 const { hoyClinica, esFechaValida } = require("./rutas/utilidades");
+// Hora de una edición de cita: "HH:MM" o "HH:MM:SS" con segundos en cero.
+const FORMATO_HORA_EDICION = /^([01]\d|2[0-3]):[0-5]\d(:00)?$/;
 
 const app = express();
 const query = promisify(conexion.query).bind(conexion);
@@ -532,15 +534,17 @@ app.get("/api/auth/me", requireAuth, async (req, res) => {
 });
 
 app.get("/api/especialidades", requireAuth, requireRole("paciente", "recepcionista", "administrador"), async (req, res) => {
-    const especialidades = await query("SELECT DISTINCT especialidad AS nombre FROM medicos WHERE especialidad <> '' ORDER BY especialidad");
+    // Solo especialidades con al menos un médico activo (misma condición que /api/medicos).
+    const especialidades = await query("SELECT DISTINCT especialidad AS nombre FROM medicos WHERE especialidad <> '' AND activo = 1 ORDER BY especialidad");
     res.json({ especialidades });
 });
 
 app.get("/api/medicos", requireAuth, requireRole("paciente", "recepcionista", "administrador"), async (req, res) => {
     const filtros = [];
-    let sql = "SELECT medico_id, nombre_completo, especialidad FROM medicos";
+    // Solo médicos activos: los inactivos no se ofrecen para agendar.
+    let sql = "SELECT medico_id, nombre_completo, especialidad FROM medicos WHERE activo = 1";
     if (req.query.especialidad) {
-        sql += " WHERE especialidad = ?";
+        sql += " AND especialidad = ?";
         filtros.push(req.query.especialidad);
     }
     sql += " ORDER BY nombre_completo";
@@ -1635,9 +1639,18 @@ app.get("/api/citas/admin", requireAuth, requireRole("recepcionista", "administr
 app.put("/api/citas/admin/:id", requireAuth, requireRole("recepcionista", "administrador"), async (req, res) => {
     try {
         const { id } = req.params;
-        const { medico_id, sede_id, fecha, hora, estado, motivo } = req.body;
+        const { medico_id, sede_id, fecha, hora: horaIndicada, estado, motivo } = req.body;
+
+        // Formato: se valida antes de tocar SQL para responder 400 (antes un valor inválido terminaba en 500).
+        if (fecha && !esFechaValida(fecha)) return res.status(400).json({ mensaje: "La fecha no es válida (use AAAA-MM-DD)" });
+        if (horaIndicada && !FORMATO_HORA_EDICION.test(String(horaIndicada))) {
+            return res.status(400).json({ mensaje: "La hora no es válida (use HH:MM)" });
+        }
+        const hora = horaIndicada ? String(horaIndicada).slice(0, 5) : undefined;
+
         const anteriores = await query(`
-            SELECT c.cita_id, c.estado, c.medico_id, c.sede_id, c.fecha_cita, c.hora_cita, m.especialidad
+            SELECT c.cita_id, c.estado, c.medico_id, c.sede_id, c.fecha_cita, c.hora_cita, m.especialidad,
+                   DATE_FORMAT(c.fecha_cita, '%Y-%m-%d') AS fecha_txt, TIME_FORMAT(c.hora_cita, '%H:%i') AS hora_txt
             FROM citas c JOIN medicos m ON m.medico_id = c.medico_id WHERE c.cita_id = ?
         `, [id]);
         if (!anteriores.length) return res.status(404).json({ mensaje: "Cita no encontrada" });
@@ -1668,12 +1681,27 @@ app.put("/api/citas/admin/:id", requireAuth, requireRole("recepcionista", "admin
         if (motivo !== undefined) { campos.push("motivo = ?"); valores.push(motivo); }
         if (!campos.length) return res.status(400).json({ mensaje: "No hay datos para actualizar" });
 
+        // El horario solo se valida si el slot (médico, fecha u hora) realmente cambia: editar el estado o el
+        // motivo de una cita pasada, o reenviar los mismos valores, no se bloquea.
+        const mId = medico_id ? Number(medico_id) : anterior.medico_id;
+        const f = fecha || anterior.fecha_txt;
+        const h = hora || anterior.hora_txt;
+        const slotCambia = Number(mId) !== Number(anterior.medico_id) || f !== anterior.fecha_txt || h !== anterior.hora_txt;
+        if (slotCambia) {
+            // Instante en la zona de la clínica (America/Bogota, CLINIC_UTC_OFFSET), igual que al agendar.
+            const instante = new Date(`${f}T${h}:00${process.env.CLINIC_UTC_OFFSET || "-05:00"}`);
+            if (Number.isNaN(instante.getTime()) || instante <= new Date()) {
+                return res.status(400).json({ mensaje: "La fecha y hora deben ser futuras" });
+            }
+            // Debe caer en una franja activa del médico (franjaDelMedico respeta DEVELOPER_MODE).
+            const sedeIndicada = Number(sede_id) > 0 ? Number(sede_id) : null;
+            const franja = await franjaDelMedico(mId, f, h, sedeIndicada);
+            if (!franja) return res.status(400).json({ mensaje: "El médico no atiende en ese día u hora" });
+        }
+
         const reactivada = estado && !["Cancelada", "No-Asistio"].includes(estado)
             && ["Cancelada", "No-Asistio"].includes(anterior.estado);
         if (medico_id || fecha || hora || reactivada) {
-            const mId = medico_id || anterior.medico_id;
-            const f = fecha || anterior.fecha_cita;
-            const h = hora || anterior.hora_cita;
             const conflictos = await query(
                 "SELECT cita_id FROM citas WHERE medico_id = ? AND fecha_cita = ? AND hora_cita = ? AND estado NOT IN ('Cancelada', 'No-Asistio') AND cita_id <> ?",
                 [mId, f, h, id]
@@ -1694,8 +1722,8 @@ app.put("/api/citas/admin/:id", requireAuth, requireRole("recepcionista", "admin
         }
 
         const cambioSlot = (medico_id && Number(medico_id) !== Number(anterior.medico_id))
-            || (fecha && String(fecha).slice(0, 10) !== String(anterior.fecha_cita).slice(0, 10))
-            || (hora && String(hora).slice(0, 5) !== String(anterior.hora_cita).slice(0, 5))
+            || (fecha && fecha !== anterior.fecha_txt)
+            || (hora && hora !== anterior.hora_txt)
             || (sede_id !== undefined && Number(sede_id || 0) !== Number(anterior.sede_id || 0));
         const cancelada = estado === "Cancelada" && ["Pendiente", "Confirmada"].includes(anterior.estado);
         if ((cambioSlot || cancelada) && ["Pendiente", "Confirmada"].includes(anterior.estado)) {

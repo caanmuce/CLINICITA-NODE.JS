@@ -3,7 +3,7 @@
   "private": true,
   "scripts": {
     "start": "node server\\server.js",
-    "lint": "eslint server test_server.js public\\assets\\js",
+    "lint": "eslint server tests test_server.js public\\assets\\js",
     "format": "prettier --write package.json eslint.config.mjs",
     "format:check": "prettier --check package.json eslint.config.mjs",
     "check:node": "node --check server\\server.js && node --check server\\conexion.js && node --check server\\services\\ml-client.js && node --check server\\servicios\\whatsapp.js && node --check server\\servicios\\sms.js && node --check test_server.js",
@@ -11,7 +11,8 @@
     "test": "npm run check:node && npm run check:python && npm run test:smoke",
     "test:smoke": "node test_server.js",
     "build": "docker compose config --quiet && docker compose build",
-    "check": "npm run lint && npm run format:check && npm test && npm run build"
+    "check": "npm run lint && npm run format:check && npm test && npm run build",
+    "test:api": "node --test --test-concurrency=1 \"tests/**/*.test.js\""
   },
   "dependencies": {
     "axios": "^1.20.0",
