@@ -76,6 +76,9 @@ const CONFIG_PRIVADA_POR_DEFECTO = Object.freeze({
 });
 
 let configEnCache = null;
+// Sube cada vez que se invalida la caché. Una lectura en curso lo anota antes de consultar la BD y,
+// si al terminar ya cambió, no guarda su resultado: lo que leyó es anterior a la invalidación.
+let versionCache = 0;
 
 /** Convierte la fila de MySQL (TINYINT 0/1) en un objeto con booleanos. */
 function normalizarFila(fila) {
@@ -93,18 +96,22 @@ function normalizarFila(fila) {
 /**
  * Devuelve la configuración de la institución activa (la de menor id si hubiera varias).
  * El resultado queda en caché; cada llamada recibe una copia para que nadie la modifique.
+ * Si la caché se invalida mientras la lectura espera a la BD, quien llamó recibe igual lo que
+ * leyó, pero eso NO se guarda en la caché (la siguiente lectura consulta de nuevo).
  *
  * @param {Function} [consulta] - query(sql, params) promisificada; por defecto el pool.
  */
 async function obtenerConfigInstitucion(consulta = consultaPorDefecto) {
-    if (!configEnCache) {
-        const filas = await consulta(
-            `SELECT institucion_id, nombre, nit, tipo, ${BANDERAS_INSTITUCION.join(", ")}, activa
-             FROM instituciones WHERE activa = 1 ORDER BY institucion_id LIMIT 1`
-        );
-        configEnCache = filas.length ? normalizarFila(filas[0]) : { ...CONFIG_PRIVADA_POR_DEFECTO };
-    }
-    return { ...configEnCache };
+    if (configEnCache) return { ...configEnCache };
+
+    const version = versionCache; // antes del await: así se detecta una invalidación durante la consulta
+    const filas = await consulta(
+        `SELECT institucion_id, nombre, nit, tipo, ${BANDERAS_INSTITUCION.join(", ")}, activa
+         FROM instituciones WHERE activa = 1 ORDER BY institucion_id LIMIT 1`
+    );
+    const config = filas.length ? normalizarFila(filas[0]) : { ...CONFIG_PRIVADA_POR_DEFECTO };
+    if (version === versionCache) configEnCache = config;
+    return { ...config };
 }
 
 // Opciones no soportadas que ya se avisaron en este proceso (para no repetir el aviso en cada cita).
@@ -124,6 +131,7 @@ function avisarOpcionesNoSoportadas(config) {
 
 /** Olvida la configuración guardada en memoria (llamar después de modificarla). */
 function invalidarCacheInstitucion() {
+    versionCache += 1;
     configEnCache = null;
 }
 

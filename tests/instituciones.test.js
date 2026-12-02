@@ -88,6 +88,49 @@ describe("validarReglasCita — opciones de institución no soportadas (sin serv
     });
 });
 
+describe("obtenerConfigInstitucion — caché frente a una invalidación a mitad de lectura (sin servidor)", () => {
+    const fila = (nombre) => ({
+        institucion_id: 1, nombre, nit: null, tipo: "privada",
+        requiere_afiliacion: 0, requiere_remision: 0, requiere_autorizacion: 0,
+        cobra_copago: 0, usa_red_prestadores: 0, pago_directo: 1, activa: 1
+    });
+
+    test("una lectura vieja que termina después de invalidar no deja la caché desactualizada", async () => {
+        let llamadas = 0;
+        let resolverLecturaA;
+        // La primera consulta (lectura A) queda esperando hasta que el test la resuelva; las demás ya ven la fila nueva.
+        const consulta = () => {
+            llamadas += 1;
+            if (llamadas === 1) return new Promise((resolver) => { resolverLecturaA = resolver; });
+            return Promise.resolve([fila("NUEVA")]);
+        };
+
+        try {
+            reglas.invalidarCacheInstitucion();
+            const lecturaA = reglas.obtenerConfigInstitucion(consulta); // consulta la BD y queda esperando
+            assert.equal(llamadas, 1);
+
+            reglas.invalidarCacheInstitucion(); // simula el PUT que guarda mientras A espera
+            resolverLecturaA([fila("VIEJA")]);
+            const a = await lecturaA;
+            assert.equal(a.nombre, "VIEJA", "quien llamó recibe lo que leyó, aunque ya esté vencido");
+
+            const b = await reglas.obtenerConfigInstitucion(consulta);
+            assert.equal(b.nombre, "NUEVA", "la lectura vieja no debe haber quedado en la caché");
+            assert.equal(llamadas, 2, "B tuvo que consultar la BD porque A no guardó nada");
+
+            // B sí guarda: sin solapamiento la caché funciona como siempre (y entrega copias).
+            const c = await reglas.obtenerConfigInstitucion(consulta);
+            assert.equal(c.nombre, "NUEVA");
+            assert.equal(llamadas, 2, "la tercera lectura sale de la caché");
+            c.nombre = "modificada por quien llamó";
+            assert.equal((await reglas.obtenerConfigInstitucion(consulta)).nombre, "NUEVA", "la caché no se contamina");
+        } finally {
+            reglas.invalidarCacheInstitucion();
+        }
+    });
+});
+
 describe("PUT /api/institucion/config — solo el perfil privada", () => {
     let disponible = false;
     let motivoOmitir = "";
