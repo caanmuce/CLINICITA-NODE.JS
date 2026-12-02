@@ -376,7 +376,7 @@ Respuestas en JSON y `Cache-Control: no-store` en `/api`. Las rutas protegidas r
 | `POST` `PUT` `DELETE` | `/api/horarios/admin`, `/api/horarios/admin/:id` | A | Gestión de horarios |
 | `GET` `POST` `PUT` `DELETE` | `/api/admin/especialidades`, `/api/admin/especialidades/:id` | A | CRUD de especialidades |
 | `GET` | `/api/institucion/config` | autenticado | Configuración de la institución (tipo y reglas) |
-| `PUT` | `/api/institucion/config` | A | Guarda la configuración de la institución |
+| `PUT` | `/api/institucion/config` | A | Guarda la configuración. Fase 1: solo acepta `tipo` `privada` y las banderas de reglas (`requiere_*`, `cobra_copago`, `usa_red_prestadores`) en `false`; el resto responde `400` ("Esta opción estará disponible en fases siguientes"). `nombre`, `nit` y `pago_directo` sí se pueden cambiar |
 | `GET` | `/api/reportes/resumen` | A | Indicadores del panel |
 | `GET` | `/api/reportes/ausentismo`, `/api/admin/reportes/ausentismo` | A | Reporte de ausentismo |
 | `GET` | `/api/recordatorios` | R, A | Recordatorios y su estado |

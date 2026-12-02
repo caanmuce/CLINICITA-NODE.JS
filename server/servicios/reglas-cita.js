@@ -12,6 +12,14 @@
  * permite la cita y cobra la tarifa del médico como pago particular. Los
  * parámetros de afiliación, remisión y autorización ya forman parte de la
  * firma para que las siguientes fases no tengan que cambiar a quien la llama.
+ *
+ * Las banderas requiere_afiliacion, requiere_remision, requiere_autorizacion,
+ * cobra_copago y usa_red_prestadores, y los tipos ips / publica / eps, se
+ * APLICARÁN en fases posteriores. Mientras tanto PUT /api/institucion/config
+ * las rechaza con 400 (ver TIPOS_SOPORTADOS y BANDERAS_NO_SOPORTADAS más abajo,
+ * que es la única lista de qué soporta cada fase). Si alguna quedara activa por
+ * un cambio directo en la base, validarReglasCita() no rechaza la cita: avisa
+ * una vez por proceso con console.warn y sigue cobrando como particular.
  */
 const { promisify } = require("node:util");
 const conexion = require("../conexion");
@@ -27,6 +35,30 @@ const BANDERAS_INSTITUCION = [
     "usa_red_prestadores",
     "pago_directo"
 ];
+
+// Qué soporta HOY el sistema (Fase 1). Al implementar una fase nueva, se amplía aquí
+// y la ruta PUT y la advertencia de validarReglasCita se actualizan solas.
+const TIPOS_SOPORTADOS = ["privada"];
+// Banderas que solo pueden estar en false; `pago_directo` queda libre (true o false).
+const BANDERAS_NO_SOPORTADAS = [
+    "requiere_afiliacion",
+    "requiere_remision",
+    "requiere_autorizacion",
+    "cobra_copago",
+    "usa_red_prestadores"
+];
+const MENSAJE_OPCION_NO_SOPORTADA = "Esta opción estará disponible en fases siguientes";
+
+/**
+ * Nombres de los campos de la configuración que el sistema todavía no aplica:
+ * un tipo fuera de TIPOS_SOPORTADOS o una bandera de BANDERAS_NO_SOPORTADAS en true.
+ */
+function opcionesNoSoportadas(config) {
+    const campos = [];
+    if (!TIPOS_SOPORTADOS.includes(config.tipo)) campos.push("tipo");
+    for (const bandera of BANDERAS_NO_SOPORTADAS) if (config[bandera]) campos.push(bandera);
+    return campos;
+}
 
 // Valores del perfil 'privada'; se usan si la tabla aún no tiene una fila activa.
 const CONFIG_PRIVADA_POR_DEFECTO = Object.freeze({
@@ -75,6 +107,21 @@ async function obtenerConfigInstitucion(consulta = consultaPorDefecto) {
     return { ...configEnCache };
 }
 
+// Opciones no soportadas que ya se avisaron en este proceso (para no repetir el aviso en cada cita).
+const opcionesYaAvisadas = new Set();
+
+function avisarOpcionesNoSoportadas(config) {
+    for (const campo of opcionesNoSoportadas(config)) {
+        if (opcionesYaAvisadas.has(campo)) continue;
+        opcionesYaAvisadas.add(campo);
+        const valor = campo === "tipo" ? `"${config.tipo}"` : "activada";
+        console.warn(
+            `[reglas-cita] La configuración de la institución tiene "${campo}" ${valor}, pero esa opción ` +
+            "todavía no se aplica (solo se soporta el perfil 'privada'). Las citas se siguen cobrando como particulares."
+        );
+    }
+}
+
 /** Olvida la configuración guardada en memoria (llamar después de modificarla). */
 function invalidarCacheInstitucion() {
     configEnCache = null;
@@ -97,6 +144,10 @@ async function validarReglasCita({ pacienteId, medicoId, especialidad, autorizac
     const medicos = await consulta("SELECT tarifa FROM medicos WHERE medico_id = ?", [medicoId]);
     if (!medicos.length) return { ok: false, motivo: "El médico seleccionado no existe" };
 
+    // Si la configuración (cambiada directo en la base) pide reglas que aún no existen,
+    // solo se avisa: la cita no se rechaza ni cambia el cobro.
+    avisarOpcionesNoSoportadas(await obtenerConfigInstitucion(consulta));
+
     // Fase 1 (clínica privada): no se exige afiliación, remisión ni autorización,
     // y el paciente paga la tarifa completa del médico. pacienteId, especialidad,
     // autorizacionId y remisionId se usarán cuando existan los perfiles IPS/EPS
@@ -107,6 +158,10 @@ async function validarReglasCita({ pacienteId, medicoId, especialidad, autorizac
 module.exports = {
     TIPOS_INSTITUCION,
     BANDERAS_INSTITUCION,
+    TIPOS_SOPORTADOS,
+    BANDERAS_NO_SOPORTADAS,
+    MENSAJE_OPCION_NO_SOPORTADA,
+    opcionesNoSoportadas,
     obtenerConfigInstitucion,
     invalidarCacheInstitucion,
     validarReglasCita

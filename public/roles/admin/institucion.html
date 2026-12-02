@@ -48,12 +48,10 @@
                                 <input class="form-control" id="inst-nit" name="nit" maxlength="20">
                             </div>
                             <div class="col-md-3">
-                                <label class="form-label" for="inst-tipo">Tipo</label>
-                                <select class="form-select" id="inst-tipo" name="tipo" required>
-                                    <option value="privada">Clínica privada</option>
-                                    <option value="ips">IPS</option>
-                                    <option value="publica">Entidad pública</option>
-                                    <option value="eps">EPS</option>
+                                <label class="form-label" for="inst-tipo">Tipo <span class="badge text-bg-secondary ms-1">Próximamente: IPS, pública, EPS</span></label>
+                                <!-- Por ahora solo existe el perfil privada: el servidor rechaza los demás tipos. -->
+                                <select class="form-select" id="inst-tipo" name="tipo" disabled>
+                                    <option value="privada" selected>Clínica privada</option>
                                 </select>
                             </div>
                         </div>
@@ -62,32 +60,32 @@
                         <div class="row g-2 mb-4">
                             <div class="col-md-6">
                                 <div class="form-check form-switch">
-                                    <input class="form-check-input" type="checkbox" role="switch" id="inst-requiere_afiliacion" name="requiere_afiliacion">
-                                    <label class="form-check-label" for="inst-requiere_afiliacion">Requiere afiliación del paciente</label>
+                                    <input class="form-check-input" type="checkbox" role="switch" id="inst-requiere_afiliacion" name="requiere_afiliacion" disabled>
+                                    <label class="form-check-label text-muted" for="inst-requiere_afiliacion">Requiere afiliación del paciente <span class="badge text-bg-secondary ms-1">Próximamente</span></label>
                                 </div>
                             </div>
                             <div class="col-md-6">
                                 <div class="form-check form-switch">
-                                    <input class="form-check-input" type="checkbox" role="switch" id="inst-requiere_remision" name="requiere_remision">
-                                    <label class="form-check-label" for="inst-requiere_remision">Requiere remisión</label>
+                                    <input class="form-check-input" type="checkbox" role="switch" id="inst-requiere_remision" name="requiere_remision" disabled>
+                                    <label class="form-check-label text-muted" for="inst-requiere_remision">Requiere remisión <span class="badge text-bg-secondary ms-1">Próximamente</span></label>
                                 </div>
                             </div>
                             <div class="col-md-6">
                                 <div class="form-check form-switch">
-                                    <input class="form-check-input" type="checkbox" role="switch" id="inst-requiere_autorizacion" name="requiere_autorizacion">
-                                    <label class="form-check-label" for="inst-requiere_autorizacion">Requiere autorización</label>
+                                    <input class="form-check-input" type="checkbox" role="switch" id="inst-requiere_autorizacion" name="requiere_autorizacion" disabled>
+                                    <label class="form-check-label text-muted" for="inst-requiere_autorizacion">Requiere autorización <span class="badge text-bg-secondary ms-1">Próximamente</span></label>
                                 </div>
                             </div>
                             <div class="col-md-6">
                                 <div class="form-check form-switch">
-                                    <input class="form-check-input" type="checkbox" role="switch" id="inst-cobra_copago" name="cobra_copago">
-                                    <label class="form-check-label" for="inst-cobra_copago">Cobra copago</label>
+                                    <input class="form-check-input" type="checkbox" role="switch" id="inst-cobra_copago" name="cobra_copago" disabled>
+                                    <label class="form-check-label text-muted" for="inst-cobra_copago">Cobra copago <span class="badge text-bg-secondary ms-1">Próximamente</span></label>
                                 </div>
                             </div>
                             <div class="col-md-6">
                                 <div class="form-check form-switch">
-                                    <input class="form-check-input" type="checkbox" role="switch" id="inst-usa_red_prestadores" name="usa_red_prestadores">
-                                    <label class="form-check-label" for="inst-usa_red_prestadores">Usa red de prestadores</label>
+                                    <input class="form-check-input" type="checkbox" role="switch" id="inst-usa_red_prestadores" name="usa_red_prestadores" disabled>
+                                    <label class="form-check-label text-muted" for="inst-usa_red_prestadores">Usa red de prestadores <span class="badge text-bg-secondary ms-1">Próximamente</span></label>
                                 </div>
                             </div>
                             <div class="col-md-6">
@@ -97,7 +95,8 @@
                                 </div>
                             </div>
                         </div>
-                        <p class="small text-muted">Por ahora todas las citas se cobran como particulares con la tarifa del médico; las reglas de afiliación, remisión, autorización y copago se aplicarán en próximas versiones.</p>
+                        <p class="small text-muted">Por ahora solo se soporta la clínica privada: todas las citas se cobran como particulares con la tarifa del médico. Las opciones marcadas "Próximamente" no se pueden activar hasta que el sistema las aplique.</p>
+                        <div class="alert alert-warning d-none" id="aviso-config-no-soportada" role="alert"></div>
                         <button class="btn btn-clinicita" type="submit"><i class="bi bi-save me-1"></i>Guardar</button>
                     </fieldset>
                 </form>
