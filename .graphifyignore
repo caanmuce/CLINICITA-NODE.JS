@@ -1,0 +1,13 @@
+# Graphify exclusions (gitignore syntax)
+
+# Third-party vendored libraries: no project knowledge in these
+*.min.js
+*.min.css
+public/assets/js/vendor/
+
+# Tooling directories, not project content
+.agents/
+.claude/
+
+# Graph output itself
+graphify-out/
