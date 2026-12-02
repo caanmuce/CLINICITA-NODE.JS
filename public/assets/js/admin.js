@@ -12,6 +12,7 @@
  *   admin-especialidades  -> paginaEspecialidades()  /api/admin/especialidades...
  *   admin-horarios        -> paginaHorarios()        /api/admin/horarios...
  *   admin-reportes        -> paginaReportes()        GET  /api/admin/reportes/ausentismo
+ *   admin-institucion     -> paginaInstitucion()     GET/PUT /api/institucion/config
  *
  * Depende de (cargados antes en el HTML):
  *   - app.js         -> api() (agrega el token, maneja la sesión vencida), control de rol y logout
@@ -562,6 +563,52 @@
     }
 
     // =====================================================================
+    // INSTITUCIÓN (institucion.html)
+    // =====================================================================
+    async function paginaInstitucion() {
+        const formulario = $("form-institucion");
+        const campos = $("campos-institucion");
+        const BANDERAS = ["requiere_afiliacion", "requiere_remision", "requiere_autorizacion",
+            "cobra_copago", "usa_red_prestadores", "pago_directo"];
+
+        function mostrar(institucion) {
+            formulario.elements.nombre.value = institucion.nombre || "";
+            formulario.elements.nit.value = institucion.nit || "";
+            formulario.elements.tipo.value = institucion.tipo || "privada";
+            for (const bandera of BANDERAS) formulario.elements[bandera].checked = Boolean(institucion[bandera]);
+        }
+
+        formulario.addEventListener("submit", async (evento) => {
+            evento.preventDefault();
+            if (!formulario.reportValidity()) return;
+            const nit = formulario.elements.nit.value.trim();
+            const cuerpo = {
+                nombre: formulario.elements.nombre.value.trim(),
+                nit: nit || null,
+                tipo: formulario.elements.tipo.value
+            };
+            for (const bandera of BANDERAS) cuerpo[bandera] = formulario.elements[bandera].checked;
+
+            campos.disabled = true;
+            await ejecutar(async () => {
+                const respuesta = await enviar("/institucion/config", "PUT", cuerpo);
+                if (respuesta) mostrar(respuesta.institucion);
+                return respuesta;
+            });
+            campos.disabled = false;
+        });
+
+        try {
+            const datos = await api("/institucion/config");
+            if (!datos) return;
+            mostrar(datos.institucion);
+            campos.disabled = false;
+        } catch (error) {
+            avisar(error.message, "danger");
+        }
+    }
+
+    // =====================================================================
     // ARRANQUE: ejecuta solo la función de la pantalla actual
     // =====================================================================
     const pantallas = {
@@ -569,7 +616,8 @@
         "admin-usuarios": paginaUsuarios,
         "admin-especialidades": paginaEspecialidades,
         "admin-horarios": paginaHorarios,
-        "admin-reportes": paginaReportes
+        "admin-reportes": paginaReportes,
+        "admin-institucion": paginaInstitucion
     };
     const iniciar = pantallas[document.body.dataset.pagina];
     if (iniciar) iniciar();

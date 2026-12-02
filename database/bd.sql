@@ -5,18 +5,43 @@ DROP DATABASE IF EXISTS clinicitabd;
 
 CREATE DATABASE clinicitabd CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
 USE clinicitabd;
-  SELECT usuario_id, correo, rol, activo FROM usuarios;
 -- --------------------------------------------------------
 -- Tabla `sedes`
 -- --------------------------------------------------------
+-- --------------------------------------------------------
+-- Tabla `instituciones`
+-- Configuración de la institución que opera el sistema (clínica privada,
+-- IPS, entidad pública o EPS). Las banderas deciden qué reglas aplica el
+-- servicio server/servicios/reglas-cita.js al agendar. Por ahora solo se
+-- usa el perfil 'privada' (pago directo, sin afiliación ni remisión).
+-- --------------------------------------------------------
+CREATE TABLE `instituciones` (
+  `institucion_id` int(11) NOT NULL AUTO_INCREMENT,
+  `nombre` varchar(100) NOT NULL,
+  `nit` varchar(20) DEFAULT NULL,
+  `tipo` enum('privada','ips','publica','eps') NOT NULL DEFAULT 'privada',
+  `requiere_afiliacion` tinyint(1) NOT NULL DEFAULT 0,
+  `requiere_remision` tinyint(1) NOT NULL DEFAULT 0,
+  `requiere_autorizacion` tinyint(1) NOT NULL DEFAULT 0,
+  `cobra_copago` tinyint(1) NOT NULL DEFAULT 0,
+  `usa_red_prestadores` tinyint(1) NOT NULL DEFAULT 0,
+  `pago_directo` tinyint(1) NOT NULL DEFAULT 1,
+  `activa` tinyint(1) NOT NULL DEFAULT 1,
+  `fecha_creacion` timestamp NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`institucion_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 CREATE TABLE `sedes` (
   `sede_id` int(11) NOT NULL AUTO_INCREMENT,
+  `institucion_id` int(11) DEFAULT NULL,
   `nombre` varchar(100) NOT NULL,
   `direccion` varchar(255) NOT NULL,
   `telefono` varchar(20) DEFAULT NULL,
   `activa` tinyint(1) NOT NULL DEFAULT 1,
   `fecha_creacion` timestamp NOT NULL DEFAULT current_timestamp(),
-  PRIMARY KEY (`sede_id`)
+  PRIMARY KEY (`sede_id`),
+  KEY `fk_sedes_institucion` (`institucion_id`),
+  CONSTRAINT `fk_sedes_institucion` FOREIGN KEY (`institucion_id`) REFERENCES `instituciones` (`institucion_id`) ON DELETE SET NULL ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- --------------------------------------------------------
@@ -528,11 +553,16 @@ DELIMITER ;
 -- Datos de prueba
 --
 
--- Sedes
-INSERT INTO sedes (nombre, direccion, telefono, activa) VALUES
-('Sede Principal', 'Calle 100 #15-20, Bogotá', '6011234567', 1),
-('Sede Norte', 'Av. 19 #100-30, Bogotá', '6017654321', 1),
-('Sede Sur', 'Calle 30 Sur #45-10, Bogotá', '6019876543', 1);
+-- Institución: clínica privada (pago directo, sin afiliación, remisión ni copago)
+INSERT INTO instituciones (nombre, nit, tipo, requiere_afiliacion, requiere_remision, requiere_autorizacion,
+                           cobra_copago, usa_red_prestadores, pago_directo, activa) VALUES
+('CliniCita', NULL, 'privada', 0, 0, 0, 0, 0, 1, 1);
+
+-- Sedes (todas pertenecen a la institución privada)
+INSERT INTO sedes (institucion_id, nombre, direccion, telefono, activa) VALUES
+(1, 'Sede Principal', 'Calle 100 #15-20, Bogotá', '6011234567', 1),
+(1, 'Sede Norte', 'Av. 19 #100-30, Bogotá', '6017654321', 1),
+(1, 'Sede Sur', 'Calle 30 Sur #45-10, Bogotá', '6019876543', 1);
 
 -- Médicos (usuario_id se vinculará después con usuarios)
 INSERT INTO medicos (usuario_id, nombre_completo, especialidad, correo_institucional, activo) VALUES
