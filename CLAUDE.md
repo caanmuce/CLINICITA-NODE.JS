@@ -42,6 +42,14 @@ Three cooperating services (Docker Compose also adds mysql and mlflow):
 - **WhatsApp** (`servicios/whatsapp.js`, whatsapp-web.js over Puppeteer/Chromium) only starts with `ENABLE_WHATSAPP=true`. The chatbot needs `ENABLE_WHATSAPP_CHATBOT` plus `OMNIROUTE_API_KEY` or, alternatively, `GEMINI_API_KEY` (both are OpenAI-compatible endpoints; `AI_PROVIDER=omniroute|gemini` forces one, otherwise OmniRoute wins when its key is set; see `resolverProveedorIA` in `whatsapp.js`). Session state is in the `whatsapp_sesiones` table; the local auth session is in `.wwebjs_auth/`.
 - Dates are interpreted with `CLINIC_UTC_OFFSET` (default `-05:00`) and `CLINIC_TIMEZONE`. `DEVELOPER_MODE` (non-production only) bypasses schedule and sede validation.
 
+## Knowledge graph (graphify)
+
+A graph of the code and docs lives in `graphify-out/` (git-ignored, regenerable): `graph.json`, `graph.html`, `GRAPH_REPORT.md` (god nodes, surprising connections, communities). Build it once with `/graphify .`.
+
+- When `graphify-out/graph.json` exists and the question is structural ("what calls X", "how does Y work", "what connects A and B"), answer with `/graphify query "<question>"`, `/graphify path "A" "B"` or `/graphify explain "X"` before grepping. Use grep/Read for literal strings and config values.
+- After code or doc changes, run `/graphify . --update` (code-only changes: `graphify update .`, no LLM). Use `/graphify . --force` after big deletions, since the graph refuses to shrink silently.
+- `.graphifyignore` excludes vendored Bootstrap, `.agents/` and `.claude/`. Keep it that way when adding dependencies.
+
 ## Gotchas
 
 - `.env` overrides system env vars outside production. Docker uses `.env.docker.example` as the template, and `DB_PASSWORD` there equals `MYSQL_ROOT_PASSWORD`.

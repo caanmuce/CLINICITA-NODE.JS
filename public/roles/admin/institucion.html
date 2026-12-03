@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="es">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Institución | CliniCita</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-sRIl4kxILFvY47J16cr9ZwB07vP4J8+LH7qKQnuqkuIAvNWLzeN8tE5YBujZqJLB" crossorigin="anonymous">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.13.1/font/bootstrap-icons.min.css">
+    <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700;900&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="../../assets/css/estilos.css">
+    <link rel="stylesheet" href="../../assets/css/panel.css">
+</head>
+<!-- data-pagina le dice a admin.js qué pantalla es esta -->
+<body class="app-shell" data-pagina="admin-institucion">
+<div class="container-fluid">
+    <div class="row">
+        <aside class="col-lg-2 app-sidebar">
+            <a class="navbar-brand-text d-block mb-4 text-decoration-none" href="../../index.html"><i class="bi bi-heart-pulse-fill me-1"></i>Clini<span>Cita</span></a>
+            <p class="small text-white-50 mb-2">Administrador</p>
+            <div class="sidebar-usuario" id="sidebar-usuario"></div>
+            <nav class="nav flex-column">
+                <a class="nav-link" href="dashboard.html"><i class="bi bi-speedometer2 me-2"></i>Panel</a>
+                <a class="nav-link" href="usuarios.html"><i class="bi bi-people me-2"></i>Usuarios</a>
+                <a class="nav-link" href="especialidades.html"><i class="bi bi-heart-pulse me-2"></i>Especialidades</a>
+                <a class="nav-link" href="horarios.html"><i class="bi bi-clock me-2"></i>Horarios</a>
+                <a class="nav-link" href="reportes.html"><i class="bi bi-graph-up me-2"></i>Reportes</a>
+                <a class="nav-link active" href="institucion.html"><i class="bi bi-building me-2"></i>Institución</a>
+                <a class="nav-link" id="btn-logout" href="../../pages/login.html"><i class="bi bi-box-arrow-left me-2"></i>Salir</a>
+            </nav>
+        </aside>
+        <main class="col-lg-10 app-content">
+            <div class="panel-encabezado">
+                <div>
+                    <h1 class="h3 mb-0">Institución</h1>
+                    <p class="panel-subtitulo sin-capitalizar">Tipo de institución y reglas que se aplican al agendar citas.</p>
+                </div>
+            </div>
+            <div class="panel-card">
+                <form id="form-institucion" method="post" action="#" novalidate>
+                    <fieldset id="campos-institucion" disabled>
+                        <div class="row g-3 mb-4">
+                            <div class="col-md-6">
+                                <label class="form-label" for="inst-nombre">Nombre</label>
+                                <input class="form-control" id="inst-nombre" name="nombre" minlength="2" maxlength="100" required>
+                            </div>
+                            <div class="col-md-3">
+                                <label class="form-label" for="inst-nit">NIT <span class="text-muted">(opcional)</span></label>
+                                <input class="form-control" id="inst-nit" name="nit" maxlength="20">
+                            </div>
+                            <div class="col-md-3">
+                                <label class="form-label" for="inst-tipo">Tipo <span class="badge text-bg-secondary ms-1">Próximamente: IPS, pública, EPS</span></label>
+                                <!-- Por ahora solo existe el perfil privada: el servidor rechaza los demás tipos. -->
+                                <select class="form-select" id="inst-tipo" name="tipo" disabled>
+                                    <option value="privada" selected>Clínica privada</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <h2 class="h6 mb-3">Reglas al agendar</h2>
+                        <div class="row g-2 mb-4">
+                            <div class="col-md-6">
+                                <div class="form-check form-switch">
+                                    <input class="form-check-input" type="checkbox" role="switch" id="inst-requiere_afiliacion" name="requiere_afiliacion" disabled>
+                                    <label class="form-check-label text-muted" for="inst-requiere_afiliacion">Requiere afiliación del paciente <span class="badge text-bg-secondary ms-1">Próximamente</span></label>
+                                </div>
+                            </div>
+                            <div class="col-md-6">
+                                <div class="form-check form-switch">
+                                    <input class="form-check-input" type="checkbox" role="switch" id="inst-requiere_remision" name="requiere_remision" disabled>
+                                    <label class="form-check-label text-muted" for="inst-requiere_remision">Requiere remisión <span class="badge text-bg-secondary ms-1">Próximamente</span></label>
+                                </div>
+                            </div>
+                            <div class="col-md-6">
+                                <div class="form-check form-switch">
+                                    <input class="form-check-input" type="checkbox" role="switch" id="inst-requiere_autorizacion" name="requiere_autorizacion" disabled>
+                                    <label class="form-check-label text-muted" for="inst-requiere_autorizacion">Requiere autorización <span class="badge text-bg-secondary ms-1">Próximamente</span></label>
+                                </div>
+                            </div>
+                            <div class="col-md-6">
+                                <div class="form-check form-switch">
+                                    <input class="form-check-input" type="checkbox" role="switch" id="inst-cobra_copago" name="cobra_copago" disabled>
+                                    <label class="form-check-label text-muted" for="inst-cobra_copago">Cobra copago <span class="badge text-bg-secondary ms-1">Próximamente</span></label>
+                                </div>
+                            </div>
+                            <div class="col-md-6">
+                                <div class="form-check form-switch">
+                                    <input class="form-check-input" type="checkbox" role="switch" id="inst-usa_red_prestadores" name="usa_red_prestadores" disabled>
+                                    <label class="form-check-label text-muted" for="inst-usa_red_prestadores">Usa red de prestadores <span class="badge text-bg-secondary ms-1">Próximamente</span></label>
+                                </div>
+                            </div>
+                            <div class="col-md-6">
+                                <div class="form-check form-switch">
+                                    <input class="form-check-input" type="checkbox" role="switch" id="inst-pago_directo" name="pago_directo">
+                                    <label class="form-check-label" for="inst-pago_directo">Pago directo del paciente</label>
+                                </div>
+                            </div>
+                        </div>
+                        <p class="small text-muted">Por ahora solo se soporta la clínica privada: todas las citas se cobran como particulares con la tarifa del médico. Las opciones marcadas "Próximamente" no se pueden activar hasta que el sistema las aplique.</p>
+                        <div class="alert alert-warning d-none" id="aviso-config-no-soportada" role="alert"></div>
+                        <button class="btn btn-clinicita" type="submit"><i class="bi bi-save me-1"></i>Guardar</button>
+                    </fieldset>
+                </form>
+            </div>
+        </main>
+    </div>
+</div>
+<!-- Bootstrap JS local: la política de seguridad (helmet) solo permite scripts del propio sitio. -->
+<script src="../../assets/js/vendor/bootstrap.bundle.min.js"></script>
+<!-- El ORDEN importa: app.js (api, logout, control de rol) -> panel-comun.js -> admin.js -->
+<script src="../../assets/js/app.js"></script>
+<script src="../../assets/js/panel-comun.js"></script>
+<script src="../../assets/js/admin.js"></script>
+</body>
+</html>

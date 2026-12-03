@@ -12,6 +12,7 @@
  *   admin-especialidades  -> paginaEspecialidades()  /api/admin/especialidades...
  *   admin-horarios        -> paginaHorarios()        /api/admin/horarios...
  *   admin-reportes        -> paginaReportes()        GET  /api/admin/reportes/ausentismo
+ *   admin-institucion     -> paginaInstitucion()     GET/PUT /api/institucion/config
  *
  * Depende de (cargados antes en el HTML):
  *   - app.js         -> api() (agrega el token, maneja la sesión vencida), control de rol y logout
@@ -562,6 +563,85 @@
     }
 
     // =====================================================================
+    // INSTITUCIÓN (institucion.html)
+    // =====================================================================
+    async function paginaInstitucion() {
+        const formulario = $("form-institucion");
+        const campos = $("campos-institucion");
+        const aviso = $("aviso-config-no-soportada");
+        // Fase 1: estas opciones están bloqueadas en la pantalla y el servidor solo las acepta así
+        // (tipo "privada" y banderas en false). Se envían siempre con ese valor.
+        const BANDERAS_NO_SOPORTADAS = ["requiere_afiliacion", "requiere_remision", "requiere_autorizacion",
+            "cobra_copago", "usa_red_prestadores"];
+
+        function mostrarAviso(mensaje, tipo) {
+            aviso.className = `alert alert-${tipo}`;
+            aviso.textContent = mensaje;
+        }
+        function ocultarAviso() {
+            aviso.className = "alert alert-warning d-none";
+            aviso.textContent = "";
+        }
+
+        function mostrar(institucion) {
+            formulario.elements.nombre.value = institucion.nombre || "";
+            formulario.elements.nit.value = institucion.nit || "";
+            formulario.elements.pago_directo.checked = Boolean(institucion.pago_directo);
+            // Las opciones bloqueadas se ven tal como están guardadas; si alguna no es la soportada
+            // (cambio directo en la base) se avisa, porque al guardar se restablecen.
+            formulario.elements.tipo.value = "privada";
+            for (const bandera of BANDERAS_NO_SOPORTADAS) formulario.elements[bandera].checked = Boolean(institucion[bandera]);
+            const noSoportadas = [];
+            if (institucion.tipo !== "privada") noSoportadas.push("tipo");
+            for (const bandera of BANDERAS_NO_SOPORTADAS) if (institucion[bandera]) noSoportadas.push(bandera);
+            if (noSoportadas.length) {
+                mostrarAviso(`La configuración guardada tiene opciones que el sistema todavía no aplica (${noSoportadas.join(", ")}). ` +
+                    "Al guardar se restablecen al perfil privada.", "warning");
+            } else {
+                ocultarAviso();
+            }
+        }
+
+        formulario.addEventListener("submit", async (evento) => {
+            evento.preventDefault();
+            if (!formulario.reportValidity()) return;
+            const nit = formulario.elements.nit.value.trim();
+            const cuerpo = {
+                nombre: formulario.elements.nombre.value.trim(),
+                nit: nit || null,
+                tipo: "privada",
+                pago_directo: formulario.elements.pago_directo.checked
+            };
+            for (const bandera of BANDERAS_NO_SOPORTADAS) cuerpo[bandera] = false;
+
+            campos.disabled = true;
+            try {
+                const respuesta = await enviar("/institucion/config", "PUT", cuerpo);
+                if (respuesta) {
+                    mostrar(respuesta.institucion);
+                    avisar(respuesta.mensaje || "Listo", "success");
+                }
+            } catch (error) {
+                // 400 (opción no disponible, datos inválidos) u otro error: el mensaje del servidor se ve en pantalla.
+                mostrarAviso(error.message, "danger");
+                avisar(error.message, "danger");
+            } finally {
+                campos.disabled = false;
+            }
+        });
+
+        try {
+            const datos = await api("/institucion/config");
+            if (!datos) return;
+            mostrar(datos.institucion);
+            campos.disabled = false;
+        } catch (error) {
+            mostrarAviso(error.message, "danger");
+            avisar(error.message, "danger");
+        }
+    }
+
+    // =====================================================================
     // ARRANQUE: ejecuta solo la función de la pantalla actual
     // =====================================================================
     const pantallas = {
@@ -569,7 +649,8 @@
         "admin-usuarios": paginaUsuarios,
         "admin-especialidades": paginaEspecialidades,
         "admin-horarios": paginaHorarios,
-        "admin-reportes": paginaReportes
+        "admin-reportes": paginaReportes,
+        "admin-institucion": paginaInstitucion
     };
     const iniciar = pantallas[document.body.dataset.pagina];
     if (iniciar) iniciar();

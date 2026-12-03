@@ -341,15 +341,15 @@ Respuestas en JSON y `Cache-Control: no-store` en `/api`. Las rutas protegidas r
 
 | Método | Ruta | Roles | Descripción |
 | --- | --- | --- | --- |
-| `POST` | `/api/citas` | P | Agenda una cita |
+| `POST` | `/api/citas` | P | Agenda una cita; responde `tipo_cobro` y `valor_a_pagar` |
 | `GET` | `/api/citas` | P | Citas del paciente |
 | `DELETE` | `/api/citas/:id` | P | Cancela una cita propia |
-| `PUT` | `/api/citas/:id/reprogramar` | P | Reprograma |
+| `PUT` | `/api/citas/:id/reprogramar` | P | Reprograma; responde `tipo_cobro` y `valor_a_pagar` |
 | `PUT` | `/api/citas/:id/confirmar` | P | Confirma desde el portal |
 | `GET` | `/api/citas/:estado/count` | P | Conteo por estado |
 | `GET` | `/api/citas/medico` | M | Agenda del médico |
 | `PUT` | `/api/citas/:id/estado` | M, R, A | Cambia el estado |
-| `GET` / `POST` | `/api/citas/admin` | R, A | Lista / crea citas |
+| `GET` / `POST` | `/api/citas/admin` | R, A | Lista / crea citas (el `POST` responde `tipo_cobro` y `valor_a_pagar`) |
 | `PUT` | `/api/citas/admin/:id` | R, A | Edita una cita |
 | `GET` | `/api/pacientes` | R, A | Busca pacientes |
 
@@ -375,6 +375,8 @@ Respuestas en JSON y `Cache-Control: no-store` en `/api`. Las rutas protegidas r
 | `GET` | `/api/horarios/admin` | A, R, M | Horarios de atención |
 | `POST` `PUT` `DELETE` | `/api/horarios/admin`, `/api/horarios/admin/:id` | A | Gestión de horarios |
 | `GET` `POST` `PUT` `DELETE` | `/api/admin/especialidades`, `/api/admin/especialidades/:id` | A | CRUD de especialidades |
+| `GET` | `/api/institucion/config` | autenticado | Configuración de la institución (tipo y reglas) |
+| `PUT` | `/api/institucion/config` | A | Guarda la configuración. Fase 1: solo acepta `tipo` `privada` y las banderas de reglas (`requiere_*`, `cobra_copago`, `usa_red_prestadores`) en `false`; el resto responde `400` ("Esta opción estará disponible en fases siguientes"). `nombre`, `nit` y `pago_directo` sí se pueden cambiar |
 | `GET` | `/api/reportes/resumen` | A | Indicadores del panel |
 | `GET` | `/api/reportes/ausentismo`, `/api/admin/reportes/ausentismo` | A | Reporte de ausentismo |
 | `GET` | `/api/recordatorios` | R, A | Recordatorios y su estado |
@@ -425,7 +427,8 @@ Base `clinicitabd` (utf8mb4, InnoDB), definida en `database/bd.sql`:
 | --- | --- |
 | `usuarios` | Cuentas, `clave_hash` (scrypt), rol, vínculo con paciente o médico |
 | `pacientes`, `medicos` | Datos de pacientes y profesionales |
-| `sedes`, `horarios` | Sedes y franjas de atención por médico, con `duracion_slot` |
+| `instituciones` | Tipo de institución (`privada`, `ips`, `publica`, `eps`) y banderas de reglas al agendar; hoy solo se usa el perfil `privada` |
+| `sedes`, `horarios` | Sedes (cada una con su `institucion_id`) y franjas de atención por médico, con `duracion_slot` |
 | `citas` | Cita con paciente, médico, sede, estado y motivo |
 | `lista_espera`, `lista_espera_ofertas` | Espera por especialidad y ofertas de cupo con vencimiento |
 | `recordatorios`, `fichas_preconsulta` | Notificaciones enviadas y síntomas reportados |

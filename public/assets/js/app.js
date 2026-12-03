@@ -187,9 +187,17 @@ function mostrarAlerta(mensaje, tipo = "info") {
                 .catch((error) => mostrarAlerta(error.message, "danger"));
             break;
         }
-        case "perfil":
-            mostrarAlerta("Actualización de perfil lista para conectar con el backend.", "warning");
+        case "perfil": {
+            // El backend exige min(1) en nombres/apellidos: no se envía apellidos vacío.
+            const limpiar = (valor) => (valor || "").trim();
+            const cuerpo = { nombres: limpiar(datos.nombres), telefono: limpiar(datos.telefono), direccion: limpiar(datos.direccion) };
+            const apellidos = limpiar(datos.apellidos);
+            if (apellidos) cuerpo.apellidos = apellidos;
+            api("/usuarios/me", { method: "PUT", body: JSON.stringify(cuerpo) })
+                .then((respuesta) => mostrarAlerta(respuesta.mensaje, "success"))
+                .catch((error) => mostrarAlerta(error.message, "danger"));
             break;
+        }
         case "especialidad":
             mostrarAlerta("Alta de especialidad lista para conectar con el backend.", "warning");
             break;
@@ -255,6 +263,10 @@ document.addEventListener("DOMContentLoaded", () => {
     };
 
     // Página de reprogramar: mismos selects que agendar, más el select con las citas del paciente.
+    if (document.querySelector('[data-form="perfil"]')) {
+        cargarPerfil();
+    }
+
     if (document.querySelector('[data-form="reprogramar"]')) {
         cargarFormularioCita();
         cargarCitasParaReprogramar();
@@ -820,6 +832,36 @@ async function cargarCitasParaReprogramar() {
 /**
  * Carga citas para el panel de recepcionista con filtros y coloreo de riesgo
  */
+// Perfil del paciente: precarga el formulario desde GET /api/usuarios/me.
+// El backend guarda un solo nombre_completo; se separa en el primer espacio.
+async function cargarPerfil() {
+    try {
+        const { usuario } = await api("/usuarios/me");
+        const partes = (usuario.nombre_completo || "").trim().split(/\s+/).filter(Boolean);
+        const nombres = partes[0] || "";
+        const apellidos = partes.slice(1).join(" ");
+        const valores = {
+            nombres,
+            apellidos,
+            correo: usuario.correo || "",
+            telefono: usuario.telefono_whatsapp || "",
+            direccion: usuario.direccion || ""
+        };
+        for (const [nombre, valor] of Object.entries(valores)) {
+            const campo = document.querySelector(`[data-form="perfil"] [name="${nombre}"]`);
+            if (campo) campo.value = valor;
+        }
+    } catch (error) {
+        mostrarAlerta(error.message, "danger");
+    }
+}
+
+// Texto del bloque de estado de la tabla de citas (recepcionista).
+function establecerMensajeCitas(texto) {
+    const mensaje = document.getElementById("mensaje-citas");
+    if (mensaje) mensaje.textContent = texto;
+}
+
 async function cargarCitasRecepcionista() {
     const tbody = document.getElementById("tabla-citas");
     const emptyState = document.querySelector(".empty-state");
@@ -845,6 +887,7 @@ async function cargarCitasRecepcionista() {
         tbody.innerHTML = "";
 
         if (citas.length === 0) {
+            establecerMensajeCitas("No hay citas para mostrar.");
             if (emptyState) emptyState.classList.remove("d-none");
             return;
         }
@@ -881,6 +924,7 @@ async function cargarCitasRecepcionista() {
         console.error("Error cargando citas recepcionista:", error);
         // Si el estado está vacío o falla, limpiamos la tabla y mostramos el aviso visual
         if (tbody) tbody.innerHTML = "";
+        establecerMensajeCitas("No fue posible cargar las citas.");
         if (emptyState) emptyState.classList.remove("d-none");
         
         mostrarAlerta(error.message || "No fue posible listar las citas", "danger");

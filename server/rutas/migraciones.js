@@ -23,6 +23,8 @@
  *   3. Agrega `medicos.activo` SOLO si falta (bases antiguas).
  *   4. Vincula el médico demo (medico@clinicita.com) con un registro de `medicos`,
  *      en los DOS sentidos: usuarios.medico_id y medicos.usuario_id.
+ *   5. Crea la tabla `instituciones` con el perfil 'privada', agrega
+ *      `sedes.institucion_id` (con su FK) y asigna las sedes sin institución.
  */
 
 /** ¿Existe la tabla? Consulta el catálogo interno de MySQL (information_schema). */
@@ -121,6 +123,65 @@ async function migrar({ query }) {
         JOIN usuarios u ON u.medico_id = m.medico_id
         SET m.usuario_id = u.usuario_id
         WHERE u.correo = 'medico@clinicita.com' AND m.usuario_id IS NULL
+    `);
+
+    // ---------------------------------------------------------------------
+    // 5) Configuración por institución (Fase 1: perfil 'privada')
+    // ---------------------------------------------------------------------
+    // Debe coincidir con la tabla `instituciones` de database/bd.sql.
+    await query(`
+        CREATE TABLE IF NOT EXISTS instituciones (
+            institucion_id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+            nombre VARCHAR(100) NOT NULL,
+            nit VARCHAR(20) NULL,
+            tipo ENUM('privada','ips','publica','eps') NOT NULL DEFAULT 'privada',
+            requiere_afiliacion TINYINT(1) NOT NULL DEFAULT 0,
+            requiere_remision TINYINT(1) NOT NULL DEFAULT 0,
+            requiere_autorizacion TINYINT(1) NOT NULL DEFAULT 0,
+            cobra_copago TINYINT(1) NOT NULL DEFAULT 0,
+            usa_red_prestadores TINYINT(1) NOT NULL DEFAULT 0,
+            pago_directo TINYINT(1) NOT NULL DEFAULT 1,
+            activa TINYINT(1) NOT NULL DEFAULT 1,
+            fecha_creacion TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+    // Solo se siembra si la tabla está vacía: nunca pisa una configuración guardada.
+    const instituciones = await query("SELECT COUNT(*) AS total FROM instituciones");
+    if (!instituciones[0].total) {
+        await query(`
+            INSERT INTO instituciones (nombre, tipo, requiere_afiliacion, requiere_remision, requiere_autorizacion,
+                                       cobra_copago, usa_red_prestadores, pago_directo, activa)
+            VALUES ('CliniCita', 'privada', 0, 0, 0, 0, 0, 1, 1)
+        `);
+        console.log("Migración aplicada: se creó la institución 'privada'");
+    }
+
+    if (!(await columnaExiste(query, "sedes", "institucion_id"))) {
+        await query("ALTER TABLE sedes ADD COLUMN institucion_id INT NULL AFTER sede_id");
+        console.log("Migración aplicada: se agregó sedes.institucion_id");
+    }
+    const fkSedeInstitucion = await query(
+        `SELECT 1 FROM information_schema.TABLE_CONSTRAINTS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'sedes' AND CONSTRAINT_NAME = 'fk_sedes_institucion'`
+    );
+    if (!fkSedeInstitucion.length) {
+        await query(`
+            ALTER TABLE sedes ADD CONSTRAINT fk_sedes_institucion
+            FOREIGN KEY (institucion_id) REFERENCES instituciones(institucion_id)
+            ON DELETE SET NULL ON UPDATE CASCADE
+        `);
+    }
+    // Las sedes sin institución (bases anteriores) pasan a la institución activa,
+    // que en esta fase es la 'privada'. Las que ya tienen una no se tocan.
+    await query(`
+        UPDATE sedes
+        SET institucion_id = (
+            SELECT institucion_id FROM (
+                SELECT institucion_id FROM instituciones
+                WHERE activa = 1 ORDER BY institucion_id LIMIT 1
+            ) AS activa
+        )
+        WHERE institucion_id IS NULL
     `);
 }
 
